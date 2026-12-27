@@ -31,3 +31,24 @@ build/
 
 ### VS Code ###
 .vscode/
+
+
+### Environment variables and secrets ###
+.env
+.env.*
+!.env.example
+application-local.yml
+application-local.properties
+
+### Logs ###
+logs/
+*.log
+
+### Operating system files ###
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+### Local database backups ###
+*.dump
+*.backup
