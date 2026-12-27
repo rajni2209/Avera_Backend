@@ -1,0 +1,21 @@
+spring:
+  datasource:
+    url: jdbc:postgresql://localhost:5432/avera_dev
+    username: avera_dev_user
+    password: rajni
+
+    hikari:
+      pool-name: AveraDevPool
+      maximum-pool-size: 5
+      minimum-idle: 2
+      connection-timeout: 30000
+
+  jpa:
+    show-sql: true
+server:
+  address: 127.0.0.1
+
+management:
+  endpoint:
+    health:
+      show-details: always

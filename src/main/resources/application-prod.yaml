@@ -1,0 +1,14 @@
+spring:
+  datasource:
+    url: ${AVERA_DB_URL}
+    username: ${AVERA_DB_USERNAME}
+    password: ${AVERA_DB_PASSWORD}
+
+    hikari:
+      pool-name: AveraProdPool
+      maximum-pool-size: ${AVERA_DB_POOL_MAX_SIZE:10}
+      minimum-idle: ${AVERA_DB_POOL_MIN_IDLE:2}
+      connection-timeout: 30000
+
+  jpa:
+    show-sql: false

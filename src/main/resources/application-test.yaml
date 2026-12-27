@@ -1,0 +1,13 @@
+spring:
+  datasource:
+    url: jdbc:postgresql://localhost:5432/avera_test
+    username: avera_test_user
+    password: rajni
+
+    hikari:
+      pool-name: AveraTestPool
+      maximum-pool-size: 3
+      minimum-idle: 1
+
+  jpa:
+    show-sql: false
