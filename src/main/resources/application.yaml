@@ -17,6 +17,16 @@ spring:
     clean-disabled: true
     out-of-order: false
 
+  modulith:
+    events:
+      completion-mode: update
+      republish-outstanding-events-on-restart: false
+
+      jdbc:
+        schema-initialization:
+          enabled: false
+        use-legacy-structure: false
+
 
 server:
   port: 8080
