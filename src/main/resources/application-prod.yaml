@@ -17,6 +17,7 @@ logging:
   level:
     root: INFO
     com.avera: INFO
+    org.springframework.security: INFO
 
   structured:
     format:
