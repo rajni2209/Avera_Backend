@@ -3,6 +3,8 @@ package com.avera.common.internal.security;
 import jakarta.servlet.DispatcherType;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.env.Environment;
+import org.springframework.core.env.Profiles;
 import org.springframework.http.HttpMethod;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
@@ -22,10 +24,21 @@ public class SecurityConfig {
         this.securityErrorHandler = securityErrorHandler;
     }
 
+    @Bean
     SecurityFilterChain securityFilterChain(
             HttpSecurity http,
-            SecurityErrorHandler handler
+            SecurityErrorHandler handler,
+            Environment environment
     )throws Exception{
+
+        System.out.println("Avera Security config loded");
+
+        boolean development = environment.acceptsProfiles(
+                Profiles.of("dev & !prod")
+        );
+
+        System.out.println("development: " + development);
+
         http
                 .csrf(AbstractHttpConfigurer::disable)
                 .formLogin(AbstractHttpConfigurer::disable)
@@ -38,16 +51,27 @@ public class SecurityConfig {
                 .exceptionHandling(
                         exception -> exception
                                 .authenticationEntryPoint(securityErrorHandler).accessDeniedHandler(securityErrorHandler))
-                .authorizeHttpRequests(authorize ->authorize
-                        .dispatcherTypeMatchers(DispatcherType.ERROR)
-                        .permitAll()
-                        .requestMatchers(
+                .authorizeHttpRequests(authorize -> {
+                    authorize.dispatcherTypeMatchers(
+                            DispatcherType.ERROR
+                    ).permitAll();
+                    authorize.requestMatchers(
+                            HttpMethod.GET,
+                            "/api/v1/ping",
+                            "/actuator/health"
+                    ).permitAll();
+                    if (development) {
+                        authorize.requestMatchers(
                                 HttpMethod.GET,
-                                "/api/v1/ping",
-                                "/actuator/health"
-                        ).permitAll()
-                        .anyRequest().denyAll()
-                );
+                                "/swagger-ui.html",
+                                "/swagger-ui/**",
+                                "/v3/api-docs",
+                                "/v3/api-docs/**",
+                                "/v3/api-docs.yaml"
+                        ).permitAll();
+                    }
+                    authorize.anyRequest().denyAll();
+                });
         return http.build();
     }
 
