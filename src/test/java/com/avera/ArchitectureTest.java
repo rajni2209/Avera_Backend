@@ -2,6 +2,7 @@ package com.avera;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.modulith.core.ApplicationModules;
+import org.springframework.modulith.docs.Documenter;
 
 public class ArchitectureTest {
     private final ApplicationModules modules =
@@ -15,5 +16,13 @@ public class ArchitectureTest {
     @Test
     void displaysApplicationModules() {
         modules.forEach(System.out::println);
+    }
+
+    @Test
+    void generatesModuleDocumentation() {
+
+        new Documenter(modules)
+                .writeDocumentation()
+                .writeAggregatingDocument();
     }
 }

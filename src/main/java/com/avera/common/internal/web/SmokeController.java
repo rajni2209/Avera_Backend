@@ -34,7 +34,7 @@ public class SmokeController {
     public Map<String,String> ping(){
         return Map.of(
                 "service","avera-backend",
-                "status","up"
+                "status","UP"
         );
     }
 

@@ -1,6 +1,7 @@
 package com.avera.common.internal.security;
 
 
+import com.avera.common.internal.web.RequestCorrelationFilter;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -31,11 +32,24 @@ public class SecurityErrorHandler implements AuthenticationEntryPoint, AccessDen
     @Override
     public void commence(HttpServletRequest request, HttpServletResponse response, AuthenticationException authException) throws IOException, ServletException {
         response.setHeader("WWW-Authenticate" , "Bearer");
+        writeError(
+                request,
+                response,
+                HttpStatus.UNAUTHORIZED,
+                "AUTHENTICATION_REQUIRED",
+                "Authentication is required to access this resource."
+        );
     }
 
     @Override
     public void handle(HttpServletRequest request, HttpServletResponse response, AccessDeniedException accessDeniedException) throws IOException, ServletException {
-
+        writeError(
+                request,
+                response,
+                HttpStatus.FORBIDDEN,
+                "ACCESS_DENIED",
+                "You do not have permission to access this resource."
+        );
     }
 
     private void writeError(
@@ -43,24 +57,36 @@ public class SecurityErrorHandler implements AuthenticationEntryPoint, AccessDen
             HttpServletResponse response,
             HttpStatus status,
             String code,
-            String details
-    )throws IOException{
-        Map<String,Object> problem = new LinkedHashMap<>();
-        problem.put("type" , "about:blank");
-        problem.put("title" , status.getReasonPhrase());
-        problem.put("status" , status.value());
-        problem.put("details",details);
-        problem.put("instance" , request.getRequestURI());
-        problem.put("code" , code);
+            String detail
+    ) throws IOException {
 
-        Object requestId = request.getAttribute("requestID");
-        if (requestId != null){
-            problem.put("requestId",requestId.toString());
+        Map<String, Object> problem = new LinkedHashMap<>();
+
+        problem.put("type", "about:blank");
+        problem.put("title", status.getReasonPhrase());
+        problem.put("status", status.value());
+        problem.put("detail", detail);
+        problem.put("instance", request.getRequestURI());
+        problem.put("code", code);
+
+        Object requestId = request.getAttribute(
+                RequestCorrelationFilter.REQUEST_ID_KEY
+        );
+
+        if (requestId != null) {
+            problem.put("requestId", requestId.toString());
         }
+
         response.setStatus(status.value());
-        response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
-        response.setCharacterEncoding(StandardCharsets.UTF_8.name());
-        response.getWriter().write(jsonMapper.writeValueAsString(problem));
+        response.setContentType(
+                MediaType.APPLICATION_PROBLEM_JSON_VALUE
+        );
+        response.setCharacterEncoding(
+                StandardCharsets.UTF_8.name()
+        );
+        response.getWriter().write(
+                jsonMapper.writeValueAsString(problem)
+        );
     }
 
 }

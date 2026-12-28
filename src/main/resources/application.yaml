@@ -8,6 +8,7 @@ spring:
       hibernate:
         jdbc:
           time_zone: UTC
+    open-in-view: false
   flyway:
     enabled: true
     locations: classpath:db/migration
@@ -35,7 +36,7 @@ management:
   endpoints:
     web:
       exposure:
-        include: health,info
+        include: health,info,modulith,metrics
   endpoint:
     health:
       show-details: never

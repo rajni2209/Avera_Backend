@@ -21,8 +21,8 @@ import java.util.concurrent.TimeUnit;
 @Order(Ordered.HIGHEST_PRECEDENCE)
 public class RequestCorrelationFilter extends OncePerRequestFilter {
 
-    static final String REQUEST_ID_HEADER = "X-Request-Id";
-    static final String REQUEST_ID_KEY = "requestID";
+    public static final String REQUEST_ID_KEY = "requestId";
+    public static final String REQUEST_ID_HEADER = "X-Request-Id";
 
     private static final Logger log =
             LoggerFactory.getLogger(RequestCorrelationFilter.class);
@@ -33,14 +33,14 @@ public class RequestCorrelationFilter extends OncePerRequestFilter {
             HttpServletResponse response,
             FilterChain filterChain
     ) throws ServletException, IOException {
-        String requestID = UUID.randomUUID().toString();
+        String requestId = UUID.randomUUID().toString();
         String previousRequestId = MDC.get(REQUEST_ID_KEY);
 
         long startTime = System.nanoTime();
-        MDC.put(REQUEST_ID_KEY , requestID);
+        MDC.put(REQUEST_ID_KEY , requestId);
 
-        request.setAttribute(REQUEST_ID_KEY , requestID);
-        response.setHeader(REQUEST_ID_HEADER , requestID);
+        request.setAttribute(REQUEST_ID_KEY , requestId);
+        response.setHeader(REQUEST_ID_HEADER , requestId);
 
         try {
             filterChain.doFilter(request,response);

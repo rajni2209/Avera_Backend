@@ -4,7 +4,6 @@ package com.avera.common.internal.web;
 import com.avera.common.api.AveraException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.slf4j.MDC;
 import org.springframework.http.*;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
@@ -23,19 +22,24 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
 
 
     @ExceptionHandler(AveraException.class)
-    public ResponseEntity<ProblemDetail> handelAveraException(AveraException exception){
-        HttpStatus status = switch (exception.getKind()){
+    public ResponseEntity<ProblemDetail> handleAveraException(
+            AveraException ex,
+            WebRequest request
+    ) {
+        HttpStatus status = switch (ex.getKind()) {
             case BAD_REQUEST -> HttpStatus.BAD_REQUEST;
+            case NOT_FOUND -> HttpStatus.NOT_FOUND;
             case CONFLICT -> HttpStatus.CONFLICT;
             case FORBIDDEN -> HttpStatus.FORBIDDEN;
-            case NOT_FOUND -> HttpStatus.NOT_FOUND;
             case UNPROCESSABLE_ENTITY -> HttpStatus.valueOf(422);
         };
         ProblemDetail problem = createProblem(
                 status,
-                exception.getCode(),
-                exception.getMessage()
+                ex.getCode(),
+                ex.getMessage()
         );
+        addRequestId(problem, request);
+
         return ResponseEntity.status(status).body(problem);
     }
 
@@ -108,7 +112,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
                         "An unexpected error occurred."
                 );
             }
-            addRequestId(problem);
+            addRequestId(problem, request);
         }
         return super.createResponseEntity(
                 body, headers, status, request
@@ -119,7 +123,8 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     // Unexpected exceptions
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ProblemDetail> handleUnexpectedException(
-            Exception ex
+            Exception ex,
+            WebRequest request
     ) {
         log.error("Unexpected application error", ex);
 
@@ -128,6 +133,8 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
                 "INTERNAL_SERVER_ERROR",
                 "An unexpected error occurred."
         );
+
+        addRequestId(problem, request);
 
         return ResponseEntity.internalServerError()
                 .body(problem);
@@ -138,18 +145,28 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
             HttpStatus status,
             String code,
             String detail
-    ){
-        ProblemDetail problem = ProblemDetail.forStatusAndDetail(status,detail);
-        problem.setProperty("code" , code);
-        addRequestId(problem);
+    ) {
+        ProblemDetail problem =
+                ProblemDetail.forStatusAndDetail(status, detail);
+        problem.setProperty("code", code);
 
         return problem;
     }
 
-    private void addRequestId(ProblemDetail problem){
-        String requestID = MDC.get(RequestCorrelationFilter.REQUEST_ID_KEY);
-        if (requestID != null){
-            problem.setProperty("requestID" , requestID);
+    private void addRequestId(
+            ProblemDetail problem,
+            WebRequest request
+    ) {
+        Object requestId = request.getAttribute(
+                "requestId",
+                WebRequest.SCOPE_REQUEST
+        );
+
+        if (requestId != null) {
+            problem.setProperty(
+                    "requestId",
+                    requestId.toString()
+            );
         }
     }
 
