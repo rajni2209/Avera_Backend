@@ -12,3 +12,12 @@ spring:
 
   jpa:
     show-sql: false
+
+logging:
+  level:
+    root: INFO
+    com.avera: INFO
+
+  structured:
+    format:
+      console: logstash

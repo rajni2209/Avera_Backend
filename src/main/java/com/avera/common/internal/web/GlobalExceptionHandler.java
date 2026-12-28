@@ -4,6 +4,7 @@ package com.avera.common.internal.web;
 import com.avera.common.api.AveraException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.http.*;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
@@ -107,11 +108,13 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
                         "An unexpected error occurred."
                 );
             }
+            addRequestId(problem);
         }
         return super.createResponseEntity(
                 body, headers, status, request
         );
     }
+
 
     // Unexpected exceptions
     @ExceptionHandler(Exception.class)
@@ -138,8 +141,16 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     ){
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(status,detail);
         problem.setProperty("code" , code);
+        addRequestId(problem);
 
         return problem;
+    }
+
+    private void addRequestId(ProblemDetail problem){
+        String requestID = MDC.get(RequestCorrelationFilter.REQUEST_ID_KEY);
+        if (requestID != null){
+            problem.setProperty("requestID" , requestID);
+        }
     }
 
 }

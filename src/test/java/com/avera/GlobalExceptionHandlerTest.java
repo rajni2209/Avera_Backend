@@ -2,15 +2,20 @@ package com.avera;
 
 import com.avera.common.api.AveraException;
 import com.avera.common.internal.web.GlobalExceptionHandler;
+import com.avera.common.internal.web.RequestCorrelationFilter;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.slf4j.MDC;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
@@ -25,6 +30,7 @@ class GlobalExceptionHandlerTest {
                 .setControllerAdvice(
                         new GlobalExceptionHandler()
                 )
+                .addFilters(new RequestCorrelationFilter())
                 .build();
     }
 
@@ -99,6 +105,75 @@ class GlobalExceptionHandlerTest {
                     "Internal implementation details"
             );
         }
+    }
+
+
+    @Test
+    void generatesRequestId() throws Exception {
+
+        var result = mockMvc.perform(get("/test/not-found"))
+                .andExpect(status().isNotFound())
+                .andExpect(header().exists("X-Request-Id"))
+                .andReturn();
+
+        String requestId = result.getResponse()
+                .getHeader("X-Request-Id");
+
+        assertNotNull(requestId);
+
+        assertDoesNotThrow(() -> UUID.fromString(requestId));
+
+        jsonPath("$.requestId")
+                .value(requestId)
+                .match(result);
+    }
+
+    @Test
+    void generatesUniqueRequestIds() throws Exception {
+
+        String firstRequestId =
+                mockMvc.perform(get("/test/not-found"))
+                        .andReturn()
+                        .getResponse()
+                        .getHeader("X-Request-Id");
+
+        String secondRequestId =
+                mockMvc.perform(get("/test/not-found"))
+                        .andReturn()
+                        .getResponse()
+                        .getHeader("X-Request-Id");
+
+        assertNotNull(firstRequestId);
+        assertNotNull(secondRequestId);
+
+        assertNotEquals(firstRequestId, secondRequestId);
+    }
+
+    @Test
+    void clearsMdcAfterRequest() throws Exception {
+
+        MDC.remove("requestId");
+
+        mockMvc.perform(get("/test/unexpected"))
+                .andExpect(status().isInternalServerError());
+
+        assertNull(MDC.get("requestId"));
+    }
+
+    @Test
+    void generatesServerControlledRequestId() throws Exception {
+
+        String requestId = mockMvc
+                .perform(get("/test/not-found")
+                        .header("X-Request-Id", "untrusted-id"))
+                .andReturn()
+                .getResponse()
+                .getHeader("X-Request-Id");
+
+        assertNotNull(requestId);
+        assertNotEquals("untrusted-id", requestId);
+
+        assertDoesNotThrow(() -> UUID.fromString(requestId));
     }
 
     record TestRequest(@NotBlank String name) {
