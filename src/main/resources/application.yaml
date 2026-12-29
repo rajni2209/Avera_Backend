@@ -63,3 +63,22 @@ springdoc:
   swagger-ui:
     enabled: false
   show-actuator: false
+
+
+avera:
+  auth:
+    otp:
+      length: 6
+      validity: 5m
+      resend-cooldown: 60s
+      max-verification-attempts: 5
+
+      request-window: 15m
+      max-requests-per-mobile: 5
+      max-requests-per-ip: 30
+
+      verification-window: 15m
+      max-failures-per-mobile: 10
+      max-verification-requests-per-ip: 60
+
+      hmac-key: ${AVERA_OTP_HMAC_KEY}
