@@ -12,6 +12,12 @@ spring:
 
   jpa:
     show-sql: true
+  data:
+    redis:
+      host: localhost
+      port: 6381
+      password: ${AVERA_DEV_REDIS_PASSWORD}
+
 server:
   address: 127.0.0.1
 

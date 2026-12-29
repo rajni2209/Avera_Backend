@@ -13,6 +13,17 @@ spring:
   jpa:
     show-sql: false
 
+  data:
+    redis:
+      host: ${AVERA_REDIS_HOST}
+      port: ${AVERA_REDIS_PORT:6379}
+      username: ${AVERA_REDIS_USERNAME:default}
+      password: ${AVERA_REDIS_PASSWORD}
+      ssl:
+        enabled: true
+
+
+
 logging:
   level:
     root: INFO

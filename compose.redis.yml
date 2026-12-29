@@ -1,0 +1,70 @@
+services:
+
+  redis-dev:
+    image: redis:8.4.10-alpine
+    container_name: avera-redis-dev
+
+    ports:
+      - "127.0.0.1:6381:6379"
+
+    environment:
+      REDISCLI_AUTH: ${AVERA_DEV_REDIS_PASSWORD:?Required}
+
+    command:
+      - redis-server
+      - --requirepass
+      - ${AVERA_DEV_REDIS_PASSWORD:?Required}
+      - --protected-mode
+      - "yes"
+      - --maxmemory
+      - 128mb
+      - --maxmemory-policy
+      - noeviction
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+
+    mem_limit: 256m
+
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+    restart: unless-stopped
+
+
+  redis-test:
+    image: redis:8.4.10-alpine
+    container_name: avera-redis-test
+
+    ports:
+      - "127.0.0.1:6380:6380"
+
+    environment:
+      REDISCLI_AUTH: ${AVERA_TEST_REDIS_PASSWORD:?Required}
+
+    command:
+      - redis-server
+      - --requirepass
+      - ${AVERA_TEST_REDIS_PASSWORD:?Required}
+      - --protected-mode
+      - "yes"
+      - --maxmemory
+      - 64mb
+      - --maxmemory-policy
+      - noeviction
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+
+    mem_limit: 128m
+
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5

@@ -27,6 +27,14 @@ spring:
         schema-initialization:
           enabled: false
         use-legacy-structure: false
+  data:
+    redis:
+      client-type: lettuce
+      connect-timeout: 2s
+      timeout: 2s
+      database: 0
+      repositories:
+        enabled: false
 
 
 server:

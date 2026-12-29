@@ -11,6 +11,11 @@ spring:
 
   jpa:
     show-sql: false
+  data:
+    redis:
+      port: 6380
+      host: localhost
+      password: ${AVERA_TEST_REDIS_PASSWORD}
 
 logging:
   level:
