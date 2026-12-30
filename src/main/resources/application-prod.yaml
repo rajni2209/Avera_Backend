@@ -40,3 +40,8 @@ springdoc:
 
   swagger-ui:
     enabled: false
+
+avera:
+  auth:
+    sms:
+      mode: DISABLED
