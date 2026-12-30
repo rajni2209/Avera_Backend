@@ -11,6 +11,18 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.test.context.ActiveProfiles;
 
+
+import com.avera.auth.internal.sms.SmsDeliveryResult;
+import com.avera.auth.internal.sms.SmsMessage;
+import com.avera.auth.internal.sms.SmsSender;
+import com.avera.auth.internal.validation.MobileNumberNormalizer;
+import com.avera.common.api.AveraException;
+
+import java.net.InetAddress;
+import java.time.Clock;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
+
 import java.time.Duration;
 import java.time.Instant;
 import java.util.HashSet;
@@ -60,6 +72,12 @@ class RedisOtpRepositoryIntegrationTest {
 
     @Autowired
     private OtpHashService otpHashService;
+
+    @Autowired
+    private MobileNumberNormalizer mobileNumberNormalizer;
+
+    @Autowired
+    private OtpLookupKeyService otpLookupKeyService;
 
 
     private final String mobileKey = randomLookupKey();
@@ -730,6 +748,189 @@ class RedisOtpRepositoryIntegrationTest {
                 redisTemplate.hasKey(
                         challengeKey(challenge)
                 )
+        );
+    }
+
+
+    @Test
+    void completesOtpRequestAndVerificationWorkflow()
+            throws Exception {
+
+        String mobile = "+12025550141";
+
+        InetAddress address =
+                InetAddress.getByName("192.0.2.41");
+
+        String actualMobileKey =
+                otpLookupKeyService.mobileKey(mobile);
+
+        String actualIpKey =
+                otpLookupKeyService.ipKey(address);
+
+
+        // Track Redis keys for cleanup.
+
+        cleanupKeys.addAll(List.of(
+
+                OtpRedisKeys.activeChallenge(
+                        PURPOSE,
+                        actualMobileKey
+                ),
+
+                OtpRedisKeys.cooldown(
+                        PURPOSE,
+                        actualMobileKey
+                ),
+
+                OtpRedisKeys.mobileRequestRate(
+                        PURPOSE,
+                        actualMobileKey
+                ),
+
+                OtpRedisKeys.mobileFailureRate(
+                        PURPOSE,
+                        actualMobileKey
+                ),
+
+                OtpRedisKeys.ipRequestRate(
+                        PURPOSE,
+                        actualIpKey
+                ),
+
+                OtpRedisKeys.ipVerificationRate(
+                        PURPOSE,
+                        actualIpKey
+                )
+        ));
+
+
+        // Capture generated OTP without sending real SMS.
+
+        AtomicReference<SmsMessage> capturedMessage =
+                new AtomicReference<>();
+
+        SmsSender testSender = message -> {
+
+            capturedMessage.set(message);
+
+            return SmsDeliveryResult.ACCEPTED;
+        };
+
+
+        // Create OTP service.
+
+        OtpService service = new OtpService(
+
+                mobileNumberNormalizer,
+
+                otpGenerator,
+
+                otpHashService,
+
+                otpLookupKeyService,
+
+                repository,
+
+                testSender,
+
+                properties,
+
+                Clock.systemUTC()
+        );
+
+
+        // Request OTP.
+
+        OtpRequestReceipt receipt =
+                service.requestCustomerOtp(
+                        mobile,
+                        address
+                );
+
+        String challengeKey = OtpRedisKeys.challenge(
+                PURPOSE,
+                receipt.challengeId()
+        );
+
+        cleanupKeys.add(challengeKey);
+
+
+        // Retrieve generated OTP from test sender.
+
+        SmsMessage message = capturedMessage.get();
+
+        assertNotNull(message);
+
+        assertEquals(
+                receipt.challengeId(),
+                message.challengeId()
+        );
+
+        assertEquals(
+                OtpRequestReceipt.DeliveryStatus.SUBMITTED,
+                receipt.deliveryStatus()
+        );
+
+        assertTrue(
+                redisTemplate.hasKey(challengeKey)
+        );
+
+
+        // Verify OTP.
+
+        OtpVerification verification =
+                service.verifyCustomerOtp(
+
+                        receipt.challengeId(),
+
+                        message.otp(),
+
+                        address
+                );
+
+        assertTrue(verification.isVerified());
+
+        assertEquals(
+                mobile,
+                verification.mobileNumber()
+        );
+
+
+        // Confirm challenge consumption.
+
+        assertFalse(
+                redisTemplate.hasKey(challengeKey)
+        );
+
+        assertFalse(
+                redisTemplate.hasKey(
+                        OtpRedisKeys.activeChallenge(
+                                PURPOSE,
+                                actualMobileKey
+                        )
+                )
+        );
+
+
+        // Reject OTP reuse.
+
+        AveraException exception = assertThrows(
+
+                AveraException.class,
+
+                () -> service.verifyCustomerOtp(
+
+                        receipt.challengeId(),
+
+                        message.otp(),
+
+                        address
+                )
+        );
+
+        assertEquals(
+                "OTP_INVALID_OR_EXPIRED",
+                exception.getCode()
         );
     }
 

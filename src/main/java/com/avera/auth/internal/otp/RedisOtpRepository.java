@@ -291,7 +291,7 @@ public class RedisOtpRepository {
     }
 
 
-    private boolean allowVerificationRequest(
+    public boolean allowVerificationRequest(
             OtpPurpose purpose,
             String ipKey
     ) {

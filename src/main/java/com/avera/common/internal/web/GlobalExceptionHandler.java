@@ -27,11 +27,27 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
             WebRequest request
     ) {
         HttpStatus status = switch (ex.getKind()) {
-            case BAD_REQUEST -> HttpStatus.BAD_REQUEST;
-            case NOT_FOUND -> HttpStatus.NOT_FOUND;
-            case CONFLICT -> HttpStatus.CONFLICT;
-            case FORBIDDEN -> HttpStatus.FORBIDDEN;
-            case UNPROCESSABLE_ENTITY -> HttpStatus.valueOf(422);
+
+            case BAD_REQUEST ->
+                    HttpStatus.BAD_REQUEST;
+
+            case NOT_FOUND ->
+                    HttpStatus.NOT_FOUND;
+
+            case CONFLICT ->
+                    HttpStatus.CONFLICT;
+
+            case FORBIDDEN ->
+                    HttpStatus.FORBIDDEN;
+
+            case UNPROCESSABLE_ENTITY ->
+                    HttpStatus.valueOf(422);
+
+            case TOO_MANY_REQUESTS ->
+                    HttpStatus.TOO_MANY_REQUESTS;
+
+            case SERVICE_UNAVAILABLE ->
+                    HttpStatus.SERVICE_UNAVAILABLE;
         };
         ProblemDetail problem = createProblem(
                 status,
