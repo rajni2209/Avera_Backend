@@ -30,3 +30,7 @@ avera:
 
     sms:
       mode: DISABLED
+  http-enabled: false
+
+server:
+  forward-headers-strategy: none

@@ -82,6 +82,7 @@ avera:
       max-verification-requests-per-ip: 60
 
       hmac-key: ${AVERA_OTP_HMAC_KEY}
+      http-enabled: false
 
     sms:
       mode: DISABLED

@@ -45,3 +45,4 @@ avera:
   auth:
     sms:
       mode: DISABLED
+  http-enabled: false

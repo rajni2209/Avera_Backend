@@ -37,6 +37,18 @@ public class SecurityConfig {
                 Profiles.of("dev & !prod")
         );
 
+        boolean localOtpEndpointsEnabled =
+
+                environment.acceptsProfiles(
+                        Profiles.of("(dev | test) & !prod")
+                )
+
+                        && "true".equalsIgnoreCase(
+                        environment.getProperty(
+                                "avera.auth.otp.http-enabled"
+                        )
+                );
+
         System.out.println("development: " + development);
 
         http
@@ -51,6 +63,7 @@ public class SecurityConfig {
                 .exceptionHandling(
                         exception -> exception
                                 .authenticationEntryPoint(securityErrorHandler).accessDeniedHandler(securityErrorHandler))
+
                 .authorizeHttpRequests(authorize -> {
                     authorize.dispatcherTypeMatchers(
                             DispatcherType.ERROR
@@ -71,6 +84,18 @@ public class SecurityConfig {
                                 "/actuator/modulith",
                                 "/actuator/metrics",
                                 "/actuator/metrics/**"
+                        ).permitAll();
+                    }
+                    if (localOtpEndpointsEnabled) {
+
+                        authorize.requestMatchers(
+
+                                HttpMethod.POST,
+
+                                "/api/v1/auth/customer/otp/request",
+
+                                "/api/v1/auth/customer/otp/verify"
+
                         ).permitAll();
                     }
                     authorize.anyRequest().denyAll();

@@ -20,11 +20,14 @@ spring:
 
 server:
   address: 127.0.0.1
+  forward-headers-strategy: none
+  port: 8080
 
 management:
   endpoint:
     health:
       show-details: always
+
 
 logging:
   level:
@@ -51,3 +54,7 @@ avera:
   auth:
     sms:
       mode: DEVELOPMENT
+    otp:
+      http-enabled: true
+
+
