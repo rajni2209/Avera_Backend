@@ -55,6 +55,12 @@ class RedisOtpRepositoryIntegrationTest {
     @Autowired
     private OtpProperties properties;
 
+    @Autowired
+    private OtpGenerator otpGenerator;
+
+    @Autowired
+    private OtpHashService otpHashService;
+
 
     private final String mobileKey = randomLookupKey();
 
@@ -648,4 +654,83 @@ class RedisOtpRepositoryIntegrationTest {
                 .replace("-", "")
                 .repeat(2);
     }
+
+    @Test
+    void generatesHashesAndVerifiesActualOtp() {
+
+        Instant now = Instant.now();
+
+        UUID challengeId = UUID.randomUUID();
+
+        String otp = otpGenerator.generate();
+
+        String otpHash = otpHashService.hash(
+                PURPOSE,
+                challengeId,
+                otp
+        );
+
+        OtpChallenge challenge = new OtpChallenge(
+
+                challengeId,
+
+                MOBILE,
+
+                mobileKey,
+
+                otpHash,
+
+                PURPOSE,
+
+                now,
+
+                now.plus(properties.validity()),
+
+                0
+        );
+
+        cleanupKeys.add(challengeKey(challenge));
+
+        trackCommonKeys();
+
+        issueSuccessfully(challenge);
+
+
+        String submittedHash = otpHashService.hash(
+
+                PURPOSE,
+
+                challengeId,
+
+                otp
+        );
+
+
+        OtpVerification verification =
+                repository.verifyAndConsume(
+
+                        PURPOSE,
+
+                        challengeId,
+
+                        submittedHash,
+
+                        ipKey
+                );
+
+
+        assertTrue(verification.isVerified());
+
+        assertEquals(
+                MOBILE,
+                verification.mobileNumber()
+        );
+
+        assertFalse(
+                redisTemplate.hasKey(
+                        challengeKey(challenge)
+                )
+        );
+    }
+
 }
