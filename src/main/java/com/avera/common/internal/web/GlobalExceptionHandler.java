@@ -43,6 +43,9 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
             case UNPROCESSABLE_ENTITY ->
                     HttpStatus.valueOf(422);
 
+            case UNAUTHORIZED ->
+                    HttpStatus.UNAUTHORIZED;
+
             case TOO_MANY_REQUESTS ->
                     HttpStatus.TOO_MANY_REQUESTS;
 

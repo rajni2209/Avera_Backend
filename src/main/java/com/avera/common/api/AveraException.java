@@ -23,6 +23,7 @@ public class AveraException extends RuntimeException {
         NOT_FOUND,
         CONFLICT,
         FORBIDDEN,
+        UNAUTHORIZED,
         UNPROCESSABLE_ENTITY,
 
 

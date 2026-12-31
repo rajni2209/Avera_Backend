@@ -8,6 +8,10 @@ import com.avera.auth.internal.dto.StaffAccountResult;
 import com.avera.auth.internal.password.StaffPasswordService;
 import com.avera.auth.internal.service.StaffAccountService;
 import com.avera.auth.internal.dto.StaffProvisioningResult;
+import com.avera.auth.internal.dto.StaffAuthenticationResult;
+import com.avera.auth.internal.dto.StaffAuthenticationStatus;
+import com.avera.auth.internal.dto.StaffLoginRequest;
+import com.avera.auth.internal.service.StaffAuthenticationService;
 
 import com.avera.common.api.AveraException;
 
@@ -40,7 +44,8 @@ class StaffAccountIntegrationTest {
     private static final String STAFF_MOBILE =
             "+12025550190";
 
-
+    @Autowired
+    private StaffAuthenticationService authenticationService;
 
     @Autowired
     private StaffAccountService staffAccountService;
@@ -993,5 +998,350 @@ class StaffAccountIntegrationTest {
                         .has("temporaryPassword")
         );
     }
+
+    @Test
+    void authenticatesNewStaffWithGeneratedTemporaryPassword() {
+
+        StaffProvisioningResult provisioning =
+                staffAccountService.createStaff(
+
+                        creatorId,
+
+                        new StaffAccountRequest(
+
+                                STAFF_MOBILE,
+
+                                STAFF_EMAIL,
+
+                                "ADMIN"
+                        )
+                );
+
+
+        StaffAuthenticationResult result =
+                authenticationService.authenticate(
+
+                        new StaffLoginRequest(
+
+                                STAFF_EMAIL,
+
+                                provisioning.temporaryPassword()
+                        )
+                );
+
+
+        assertEquals(
+
+                provisioning.account().identityId(),
+
+                result.identityId()
+        );
+
+
+        assertEquals(
+
+                StaffAuthenticationStatus
+                        .PASSWORD_CHANGE_REQUIRED,
+
+                result.status()
+        );
+
+
+        assertTrue(
+                result.requiresPasswordChange()
+        );
+
+
+        String status = jdbcTemplate.queryForObject("""
+            SELECT status
+            FROM auth_identities
+            WHERE id = ?
+            """,
+
+                String.class,
+
+                result.identityId()
+        );
+
+
+        assertEquals(
+                "PENDING_ACTIVATION",
+                status
+        );
+    }
+
+    @Test
+    void authenticatesStaffUsingMobileNumber() {
+
+        StaffProvisioningResult provisioning =
+                staffAccountService.createStaff(
+
+                        creatorId,
+
+                        new StaffAccountRequest(
+
+                                STAFF_MOBILE,
+
+                                STAFF_EMAIL,
+
+                                "ADMIN"
+                        )
+                );
+
+
+        StaffAuthenticationResult result =
+                authenticationService.authenticate(
+
+                        new StaffLoginRequest(
+
+                                STAFF_MOBILE,
+
+                                provisioning.temporaryPassword()
+                        )
+                );
+
+
+        assertEquals(
+
+                provisioning.account().identityId(),
+
+                result.identityId()
+        );
+
+
+        assertTrue(
+                result.requiresPasswordChange()
+        );
+    }
+
+    @Test
+    void rejectsIncorrectStaffPassword() {
+
+        staffAccountService.createStaff(
+
+                creatorId,
+
+                new StaffAccountRequest(
+
+                        STAFF_MOBILE,
+
+                        STAFF_EMAIL,
+
+                        "ADMIN"
+                )
+        );
+
+
+        AveraException exception = assertThrows(
+
+                AveraException.class,
+
+                () -> authenticationService.authenticate(
+
+                        new StaffLoginRequest(
+
+                                STAFF_EMAIL,
+
+                                "WrongPass82"
+                        )
+                )
+        );
+
+
+        assertEquals(
+
+                "INVALID_CREDENTIALS",
+
+                exception.getCode()
+        );
+
+
+        assertEquals(
+
+                AveraException.Kind.UNAUTHORIZED,
+
+                exception.getKind()
+        );
+    }
+
+
+    @Test
+    void rejectsDisabledStaffWithCorrectPassword() {
+
+        StaffProvisioningResult provisioning =
+                staffAccountService.createStaff(
+
+                        creatorId,
+
+                        new StaffAccountRequest(
+
+                                STAFF_MOBILE,
+
+                                STAFF_EMAIL,
+
+                                "ADMIN"
+                        )
+                );
+
+
+        jdbcTemplate.update("""
+            UPDATE auth_identities
+            SET status = 'DISABLED'
+            WHERE id = ?
+            """,
+
+                provisioning.account().identityId()
+        );
+
+
+        AveraException exception = assertThrows(
+
+                AveraException.class,
+
+                () -> authenticationService.authenticate(
+
+                        new StaffLoginRequest(
+
+                                STAFF_EMAIL,
+
+                                provisioning.temporaryPassword()
+                        )
+                )
+        );
+
+
+        assertEquals(
+
+                "INVALID_CREDENTIALS",
+
+                exception.getCode()
+        );
+    }
+
+    @Test
+    void authenticatesActiveStaffWithPermanentPassword() {
+
+        StaffProvisioningResult provisioning =
+                staffAccountService.createStaff(
+
+                        creatorId,
+
+                        new StaffAccountRequest(
+
+                                STAFF_MOBILE,
+
+                                STAFF_EMAIL,
+
+                                "ADMIN"
+                        )
+                );
+
+
+        UUID identityId =
+                provisioning.account().identityId();
+
+
+        String permanentPassword = "River@82";
+
+
+        String encodedPassword =
+                passwordService.encodeNewPassword(
+                        permanentPassword
+                );
+
+
+        // Simulate completed password activation for this test.
+
+        jdbcTemplate.update("""
+            UPDATE auth_password_credentials
+
+            SET password_hash = ?,
+
+                must_change_password = FALSE,
+
+                password_changed_at = CURRENT_TIMESTAMP
+
+            WHERE identity_id = ?
+            """,
+
+                encodedPassword,
+
+                identityId
+        );
+
+
+        jdbcTemplate.update("""
+            UPDATE auth_identities
+
+            SET status = 'ACTIVE',
+
+                updated_at = CURRENT_TIMESTAMP
+
+            WHERE id = ?
+            """,
+
+                identityId
+        );
+
+
+        StaffAuthenticationResult result =
+                authenticationService.authenticate(
+
+                        new StaffLoginRequest(
+
+                                STAFF_EMAIL,
+
+                                permanentPassword
+                        )
+                );
+
+
+        assertEquals(
+
+                identityId,
+
+                result.identityId()
+        );
+
+
+        assertEquals(
+
+                StaffAuthenticationStatus.PASSWORD_VERIFIED,
+
+                result.status()
+        );
+
+
+        assertFalse(
+                result.requiresPasswordChange()
+        );
+
+
+        // The previous temporary password must no longer work.
+
+        AveraException exception = assertThrows(
+
+                AveraException.class,
+
+                () -> authenticationService.authenticate(
+
+                        new StaffLoginRequest(
+
+                                STAFF_EMAIL,
+
+                                provisioning.temporaryPassword()
+                        )
+                )
+        );
+
+
+        assertEquals(
+
+                "INVALID_CREDENTIALS",
+
+                exception.getCode()
+        );
+    }
+
 
 }
