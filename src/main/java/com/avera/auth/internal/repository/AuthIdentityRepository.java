@@ -109,4 +109,20 @@ public interface AuthIdentityRepository extends JpaRepository<AuthIdentity, UUID
             @Param("identityId") UUID identityId
     );
 
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("""
+        SELECT i
+        FROM AuthIdentity i
+        WHERE i.identityType = :identityType
+        AND i.email = :email
+        """)
+    Optional<AuthIdentity> findByEmailForUpdate(
+
+            @Param("identityType")
+            IdentityType identityType,
+
+            @Param("email")
+            String email
+    );
 }

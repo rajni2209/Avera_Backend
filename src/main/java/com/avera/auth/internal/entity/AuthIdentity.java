@@ -103,4 +103,18 @@ public class AuthIdentity {
         return status == IdentityStatus.PENDING_ACTIVATION;
     }
 
+    public void activateAfterPasswordChange(Instant now) {
+
+        if (!isStaff() || !isPendingActivation()) {
+
+            throw new IllegalStateException(
+                    "Only pending staff accounts can be activated."
+            );
+        }
+
+        this.status = IdentityStatus.ACTIVE;
+
+        this.updatedAt = java.util.Objects.requireNonNull(now);
+    }
+
 }

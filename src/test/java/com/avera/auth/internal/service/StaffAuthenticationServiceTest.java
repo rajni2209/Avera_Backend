@@ -607,26 +607,17 @@ class StaffAuthenticationServiceTest {
     ) {
 
         AveraException exception = assertThrows(
-
                 AveraException.class,
-
-                () -> authenticationService
-                        .authenticate(request)
+                () -> authenticationService.authenticate(request)
         );
 
-
         assertEquals(
-
                 "INVALID_CREDENTIALS",
-
                 exception.getCode()
         );
 
-
         assertEquals(
-
                 AveraException.Kind.UNAUTHORIZED,
-
                 exception.getKind()
         );
     }

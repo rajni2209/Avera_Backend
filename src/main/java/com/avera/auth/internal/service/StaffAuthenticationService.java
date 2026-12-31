@@ -25,6 +25,7 @@ import lombok.extern.slf4j.Slf4j;
 
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
@@ -88,10 +89,34 @@ public class StaffAuthenticationService {
                 );
     }
 
-
     @Transactional(readOnly = true)
     public StaffAuthenticationResult authenticate(
             StaffLoginRequest request
+    ) {
+
+        return authenticateInternal(
+                request,
+                false
+        );
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public StaffAuthenticationResult authenticateForPasswordChange(
+            StaffLoginRequest request
+    ) {
+
+        return authenticateInternal(
+                request,
+                true
+        );
+    }
+
+
+    private StaffAuthenticationResult authenticateInternal(
+
+            StaffLoginRequest request,
+
+            boolean lockForUpdate
     ) {
 
         // 1. Validate the incoming request.
@@ -105,8 +130,13 @@ public class StaffAuthenticationService {
         // 2. Resolve the staff identity.
 
         AuthIdentity identity =
-                findStaffIdentity(request.identifier())
-                        .orElse(null);
+                findStaffIdentity(
+
+                        request.identifier(),
+
+                        lockForUpdate
+
+                ).orElse(null);
 
 
         // 3. Handle an unknown account.
@@ -124,9 +154,20 @@ public class StaffAuthenticationService {
         // 4. Retrieve stored password credentials.
 
         PasswordCredential credential =
-                credentialRepository
-                        .findById(identity.getId())
-                        .orElse(null);
+
+                (lockForUpdate
+
+                        ? credentialRepository
+                        .findByIdentityForUpdate(
+                                identity.getId()
+                        )
+
+                        : credentialRepository
+                        .findById(
+                                identity.getId()
+                        )
+
+                ).orElse(null);
 
 
         if (credential == null) {
@@ -222,7 +263,10 @@ public class StaffAuthenticationService {
 
 
     private Optional<AuthIdentity> findStaffIdentity(
-            String identifier
+
+            String identifier,
+
+            boolean lockForUpdate
     ) {
 
         if (identifier == null
@@ -244,12 +288,17 @@ public class StaffAuthenticationService {
                                 identifier
                         );
 
+                return lockForUpdate
 
-                return identityRepository
-                        .findByIdentityTypeAndEmail(
-
+                        ? identityRepository
+                        .findByEmailForUpdate(
                                 IdentityType.STAFF,
+                                email
+                        )
 
+                        : identityRepository
+                        .findByIdentityTypeAndEmail(
+                                IdentityType.STAFF,
                                 email
                         );
             }
@@ -261,11 +310,17 @@ public class StaffAuthenticationService {
                     );
 
 
-            return identityRepository
-                    .findByIdentityTypeAndMobileNumber(
+            return lockForUpdate
 
+                    ? identityRepository
+                    .findByMobileForUpdate(
                             IdentityType.STAFF,
+                            mobileNumber
+                    )
 
+                    : identityRepository
+                    .findByIdentityTypeAndMobileNumber(
+                            IdentityType.STAFF,
                             mobileNumber
                     );
 

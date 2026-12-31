@@ -12,6 +12,17 @@ import com.avera.auth.internal.dto.StaffAuthenticationResult;
 import com.avera.auth.internal.dto.StaffAuthenticationStatus;
 import com.avera.auth.internal.dto.StaffLoginRequest;
 import com.avera.auth.internal.service.StaffAuthenticationService;
+import com.avera.auth.internal.dto.StaffPasswordChangeRequest;
+import com.avera.auth.internal.dto.StaffPasswordChangeResult;
+import com.avera.auth.internal.service.StaffPasswordChangeService;
+import com.avera.auth.internal.dto.StaffPasswordResetResult;
+import com.avera.auth.internal.service.StaffPasswordResetService;
+
+import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import com.avera.common.api.AveraException;
 
@@ -59,10 +70,22 @@ class StaffAccountIntegrationTest {
     @Autowired
     private PlatformTransactionManager transactionManager;
 
+    @Autowired
+    private StaffPasswordChangeService passwordChangeService;
+
+    @Autowired
+    private StaffPasswordResetService passwordResetService;
+
 
     private UUID creatorId;
 
     private boolean testDatabaseConfirmed;
+
+    private static final String PERMANENT_PASSWORD =
+            "River@82";
+
+    private static final String ALTERNATE_PASSWORD =
+            "Hill@92x";
 
 
     @BeforeEach
@@ -1341,6 +1364,1075 @@ class StaffAccountIntegrationTest {
 
                 exception.getCode()
         );
+    }
+
+
+    @Test
+    void changesTemporaryPasswordAndActivatesStaff() {
+
+        StaffProvisioningResult provisioning =
+                provisionStaff();
+
+
+        StaffPasswordChangeResult result =
+                changeTemporaryPassword(
+
+                        provisioning,
+
+                        PERMANENT_PASSWORD
+                );
+
+
+        assertEquals(
+
+                provisioning.account().identityId(),
+
+                result.identityId()
+        );
+
+        assertEquals(
+                IdentityStatus.ACTIVE,
+                result.status()
+        );
+
+        assertFalse(
+                result.mustChangePassword()
+        );
+
+        assertNotNull(
+                result.passwordChangedAt()
+        );
+
+
+        String storedStatus =
+                jdbcTemplate.queryForObject("""
+                    SELECT status
+                    FROM auth_identities
+                    WHERE id = ?
+                    """,
+
+                        String.class,
+
+                        result.identityId()
+                );
+
+        assertEquals("ACTIVE", storedStatus);
+
+
+        Boolean mustChangePassword =
+                jdbcTemplate.queryForObject("""
+                    SELECT must_change_password
+                    FROM auth_password_credentials
+                    WHERE identity_id = ?
+                    """,
+
+                        Boolean.class,
+
+                        result.identityId()
+                );
+
+        assertEquals(false, mustChangePassword);
+
+
+        String storedHash =
+                jdbcTemplate.queryForObject("""
+                    SELECT password_hash
+                    FROM auth_password_credentials
+                    WHERE identity_id = ?
+                    """,
+
+                        String.class,
+
+                        result.identityId()
+                );
+
+
+        assertTrue(
+
+                passwordService.matches(
+
+                        PERMANENT_PASSWORD,
+
+                        storedHash
+                )
+        );
+
+        assertFalse(
+
+                passwordService.matches(
+
+                        provisioning.temporaryPassword(),
+
+                        storedHash
+                )
+        );
+
+
+        StaffAuthenticationResult login =
+                authenticationService.authenticate(
+
+                        new StaffLoginRequest(
+
+                                STAFF_EMAIL,
+
+                                PERMANENT_PASSWORD
+                        )
+                );
+
+
+        assertEquals(
+
+                StaffAuthenticationStatus.PASSWORD_VERIFIED,
+
+                login.status()
+        );
+
+        assertFalse(
+                login.requiresPasswordChange()
+        );
+    }
+
+    @Test
+    void rejectsOldTemporaryPasswordAfterChange() {
+
+        StaffProvisioningResult provisioning =
+                provisionStaff();
+
+
+        changeTemporaryPassword(
+
+                provisioning,
+
+                PERMANENT_PASSWORD
+        );
+
+
+        AveraException exception = assertThrows(
+
+                AveraException.class,
+
+                () -> authenticationService.authenticate(
+
+                        new StaffLoginRequest(
+
+                                STAFF_EMAIL,
+
+                                provisioning.temporaryPassword()
+                        )
+                )
+        );
+
+
+        assertEquals(
+
+                "INVALID_CREDENTIALS",
+
+                exception.getCode()
+        );
+    }
+
+    @Test
+    void rejectsPasswordChangeWithIncorrectCurrentPassword() {
+
+        StaffProvisioningResult provisioning =
+                provisionStaff();
+
+
+        AveraException exception = assertThrows(
+
+                AveraException.class,
+
+                () -> passwordChangeService.changePassword(
+
+                        new StaffPasswordChangeRequest(
+
+                                STAFF_EMAIL,
+
+                                "WrongPass82",
+
+                                PERMANENT_PASSWORD
+                        )
+                )
+        );
+
+
+        assertEquals(
+
+                "INVALID_CREDENTIALS",
+
+                exception.getCode()
+        );
+
+
+        assertPendingActivation(
+                provisioning.account().identityId()
+        );
+    }
+
+    @Test
+    void rejectsNewPasswordViolatingPasswordPolicy() {
+
+        StaffProvisioningResult provisioning =
+                provisionStaff();
+
+
+        AveraException exception = assertThrows(
+
+                AveraException.class,
+
+                () -> changeTemporaryPassword(
+
+                        provisioning,
+
+                        "short12"
+                )
+        );
+
+
+        assertEquals(
+
+                "INVALID_PASSWORD",
+
+                exception.getCode()
+        );
+
+
+        assertPendingActivation(
+                provisioning.account().identityId()
+        );
+
+
+        StaffAuthenticationResult login =
+                authenticationService.authenticate(
+
+                        new StaffLoginRequest(
+
+                                STAFF_EMAIL,
+
+                                provisioning.temporaryPassword()
+                        )
+                );
+
+
+        assertTrue(
+                login.requiresPasswordChange()
+        );
+    }
+
+    @Test
+    void rejectsReuseOfCurrentTemporaryPassword() {
+
+        StaffProvisioningResult provisioning =
+                provisionStaff();
+
+
+        AveraException exception = assertThrows(
+
+                AveraException.class,
+
+                () -> changeTemporaryPassword(
+
+                        provisioning,
+
+                        provisioning.temporaryPassword()
+                )
+        );
+
+
+        assertEquals(
+
+                "PASSWORD_REUSE_NOT_ALLOWED",
+
+                exception.getCode()
+        );
+
+
+        assertPendingActivation(
+                provisioning.account().identityId()
+        );
+    }
+
+    @Test
+    void rejectsMandatoryPasswordChangeWhenNotRequired() {
+
+        StaffProvisioningResult provisioning =
+                provisionStaff();
+
+
+        changeTemporaryPassword(
+
+                provisioning,
+
+                PERMANENT_PASSWORD
+        );
+
+
+        AveraException exception = assertThrows(
+
+                AveraException.class,
+
+                () -> passwordChangeService.changePassword(
+
+                        new StaffPasswordChangeRequest(
+
+                                STAFF_EMAIL,
+
+                                PERMANENT_PASSWORD,
+
+                                ALTERNATE_PASSWORD
+                        )
+                )
+        );
+
+
+        assertEquals(
+
+                "PASSWORD_CHANGE_NOT_REQUIRED",
+
+                exception.getCode()
+        );
+    }
+
+
+    @Test
+    void rejectsPasswordChangeForDisabledStaff() {
+
+        StaffProvisioningResult provisioning =
+                provisionStaff();
+
+
+        jdbcTemplate.update("""
+            UPDATE auth_identities
+            SET status = 'DISABLED'
+            WHERE id = ?
+            """,
+
+                provisioning.account().identityId()
+        );
+
+
+        AveraException exception = assertThrows(
+
+                AveraException.class,
+
+                () -> changeTemporaryPassword(
+
+                        provisioning,
+
+                        PERMANENT_PASSWORD
+                )
+        );
+
+
+        assertEquals(
+
+                "INVALID_CREDENTIALS",
+
+                exception.getCode()
+        );
+    }
+
+    @Test
+    void allowsMandatoryPasswordChangeForActiveStaff() {
+
+        StaffProvisioningResult provisioning =
+                provisionStaff();
+
+
+        // Simulate an active employee after an admin password reset.
+
+        jdbcTemplate.update("""
+            UPDATE auth_identities
+            SET status = 'ACTIVE'
+            WHERE id = ?
+            """,
+
+                provisioning.account().identityId()
+        );
+
+
+        StaffPasswordChangeResult result =
+                changeTemporaryPassword(
+
+                        provisioning,
+
+                        PERMANENT_PASSWORD
+                );
+
+
+        assertEquals(
+
+                IdentityStatus.ACTIVE,
+
+                result.status()
+        );
+
+
+        assertFalse(
+                result.mustChangePassword()
+        );
+    }
+
+    @Test
+    void resetsActiveStaffPasswordSuccessfully() {
+
+        StaffProvisioningResult provisioning =
+                provisionStaff();
+
+        changeTemporaryPassword(
+                provisioning,
+                PERMANENT_PASSWORD
+        );
+
+        UUID identityId =
+                provisioning.account().identityId();
+
+
+        StaffPasswordResetResult result =
+                passwordResetService.resetPassword(
+
+                        creatorId,
+
+                        identityId
+                );
+
+
+        assertEquals(identityId, result.identityId());
+
+        assertEquals(IdentityStatus.ACTIVE, result.status());
+
+        assertTrue(result.mustChangePassword());
+
+        assertNotNull(result.resetAt());
+
+        assertEquals(15, result.temporaryPassword().length());
+
+
+        String storedHash =
+                jdbcTemplate.queryForObject("""
+                    SELECT password_hash
+                    FROM auth_password_credentials
+                    WHERE identity_id = ?
+                    """,
+                        String.class,
+                        identityId
+                );
+
+
+        assertNotEquals(
+                result.temporaryPassword(),
+                storedHash
+        );
+
+        assertTrue(
+                passwordService.matches(
+                        result.temporaryPassword(),
+                        storedHash
+                )
+        );
+
+        assertFalse(
+                passwordService.matches(
+                        PERMANENT_PASSWORD,
+                        storedHash
+                )
+        );
+
+
+        // The previous permanent password must be rejected.
+
+        AveraException exception = assertThrows(
+
+                AveraException.class,
+
+                () -> authenticationService.authenticate(
+                        new StaffLoginRequest(
+                                STAFF_EMAIL,
+                                PERMANENT_PASSWORD
+                        )
+                )
+        );
+
+        assertEquals(
+                "INVALID_CREDENTIALS",
+                exception.getCode()
+        );
+
+
+        // The new temporary password must be accepted.
+
+        StaffAuthenticationResult login =
+                authenticationService.authenticate(
+                        new StaffLoginRequest(
+                                STAFF_EMAIL,
+                                result.temporaryPassword()
+                        )
+                );
+
+        assertEquals(
+                StaffAuthenticationStatus.PASSWORD_CHANGE_REQUIRED,
+                login.status()
+        );
+
+
+        // Employee completes mandatory password change again.
+
+        StaffPasswordChangeResult passwordChange =
+                passwordChangeService.changePassword(
+                        new StaffPasswordChangeRequest(
+                                STAFF_EMAIL,
+                                result.temporaryPassword(),
+                                ALTERNATE_PASSWORD
+                        )
+                );
+
+        assertEquals(
+                IdentityStatus.ACTIVE,
+                passwordChange.status()
+        );
+
+        assertFalse(passwordChange.mustChangePassword());
+
+
+        StaffAuthenticationResult finalLogin =
+                authenticationService.authenticate(
+                        new StaffLoginRequest(
+                                STAFF_EMAIL,
+                                ALTERNATE_PASSWORD
+                        )
+                );
+
+        assertEquals(
+                StaffAuthenticationStatus.PASSWORD_VERIFIED,
+                finalLogin.status()
+        );
+    }
+
+
+    @Test
+    void resetsPendingStaffTemporaryPassword() {
+
+        StaffProvisioningResult provisioning =
+                provisionStaff();
+
+        UUID identityId =
+                provisioning.account().identityId();
+
+
+        StaffPasswordResetResult result =
+                passwordResetService.resetPassword(
+                        creatorId,
+                        identityId
+                );
+
+
+        assertEquals(
+                IdentityStatus.PENDING_ACTIVATION,
+                result.status()
+        );
+
+        assertTrue(result.mustChangePassword());
+
+        assertNotEquals(
+                provisioning.temporaryPassword(),
+                result.temporaryPassword()
+        );
+
+        assertPendingActivation(identityId);
+
+
+        AveraException exception = assertThrows(
+
+                AveraException.class,
+
+                () -> authenticationService.authenticate(
+                        new StaffLoginRequest(
+                                STAFF_EMAIL,
+                                provisioning.temporaryPassword()
+                        )
+                )
+        );
+
+        assertEquals(
+                "INVALID_CREDENTIALS",
+                exception.getCode()
+        );
+
+
+        StaffAuthenticationResult login =
+                authenticationService.authenticate(
+                        new StaffLoginRequest(
+                                STAFF_EMAIL,
+                                result.temporaryPassword()
+                        )
+                );
+
+        assertTrue(login.requiresPasswordChange());
+    }
+
+    @Test
+    void rejectsPasswordResetForDisabledStaff() {
+
+        StaffProvisioningResult provisioning =
+                provisionStaff();
+
+        UUID identityId =
+                provisioning.account().identityId();
+
+
+        jdbcTemplate.update("""
+            UPDATE auth_identities
+            SET status = 'DISABLED'
+            WHERE id = ?
+            """,
+                identityId
+        );
+
+
+        AveraException exception = assertThrows(
+
+                AveraException.class,
+
+                () -> passwordResetService.resetPassword(
+                        creatorId,
+                        identityId
+                )
+        );
+
+        assertEquals(
+                "STAFF_ACCOUNT_UNAVAILABLE",
+                exception.getCode()
+        );
+    }
+
+
+    @Test
+    void rejectsUnauthorizedPasswordReset() {
+
+        StaffProvisioningResult provisioning =
+                provisionStaff();
+
+
+        AveraException exception = assertThrows(
+
+                AveraException.class,
+
+                () -> passwordResetService.resetPassword(
+                        UUID.randomUUID(),
+                        provisioning.account().identityId()
+                )
+        );
+
+        assertEquals(
+                "STAFF_PASSWORD_RESET_FORBIDDEN",
+                exception.getCode()
+        );
+
+        assertEquals(
+                AveraException.Kind.FORBIDDEN,
+                exception.getKind()
+        );
+    }
+
+    @Test
+    void rejectsAdministratorSelfPasswordReset() {
+
+        AveraException exception = assertThrows(
+
+                AveraException.class,
+
+                () -> passwordResetService.resetPassword(
+                        creatorId,
+                        creatorId
+                )
+        );
+
+        assertEquals(
+                "STAFF_PASSWORD_RESET_FORBIDDEN",
+                exception.getCode()
+        );
+    }
+
+    @Test
+    void rejectsPasswordResetForAnotherSuperAdmin() {
+
+        StaffProvisioningResult provisioning =
+                provisionStaff();
+
+        UUID targetId =
+                provisioning.account().identityId();
+
+
+        // Assign SUPER_ADMIN exclusively for this test.
+
+        UUID superAdminRoleId =
+                jdbcTemplate.queryForObject("""
+                    SELECT id
+                    FROM auth_roles
+                    WHERE code = 'SUPER_ADMIN'
+                    """,
+                        UUID.class
+                );
+
+
+        jdbcTemplate.update("""
+            UPDATE auth_identity_roles
+            SET role_id = ?
+            WHERE identity_id = ?
+            """,
+                superAdminRoleId,
+                targetId
+        );
+
+
+        AveraException exception = assertThrows(
+
+                AveraException.class,
+
+                () -> passwordResetService.resetPassword(
+                        creatorId,
+                        targetId
+                )
+        );
+
+        assertEquals(
+                "STAFF_PASSWORD_RESET_FORBIDDEN",
+                exception.getCode()
+        );
+    }
+
+    @Test
+    void rejectsPasswordResetByRestrictedAdministrator() {
+
+        StaffProvisioningResult provisioning =
+                provisionStaff();
+
+
+        jdbcTemplate.update("""
+            UPDATE auth_password_credentials
+            SET must_change_password = TRUE
+            WHERE identity_id = ?
+            """,
+                creatorId
+        );
+
+
+        AveraException exception = assertThrows(
+
+                AveraException.class,
+
+                () -> passwordResetService.resetPassword(
+                        creatorId,
+                        provisioning.account().identityId()
+                )
+        );
+
+        assertEquals(
+                "STAFF_PASSWORD_RESET_FORBIDDEN",
+                exception.getCode()
+        );
+    }
+
+
+    @Test
+    void rejectsPasswordResetForUnknownStaff() {
+
+        AveraException exception = assertThrows(
+
+                AveraException.class,
+
+                () -> passwordResetService.resetPassword(
+                        creatorId,
+                        UUID.randomUUID()
+                )
+        );
+
+        assertEquals(
+                "STAFF_ACCOUNT_NOT_FOUND",
+                exception.getCode()
+        );
+
+        assertEquals(
+                AveraException.Kind.NOT_FOUND,
+                exception.getKind()
+        );
+    }
+
+    @Test
+    void rollsBackPasswordResetOnTransactionFailure() {
+
+        StaffProvisioningResult provisioning =
+                provisionStaff();
+
+        UUID identityId =
+                provisioning.account().identityId();
+
+        changeTemporaryPassword(
+                provisioning,
+                PERMANENT_PASSWORD
+        );
+
+
+        TransactionTemplate transactionTemplate =
+                new TransactionTemplate(
+                        transactionManager
+                );
+
+        String[] generatedPassword = new String[1];
+
+
+        assertThrows(
+
+                IllegalStateException.class,
+
+                () -> transactionTemplate.execute(status -> {
+
+                    StaffPasswordResetResult result =
+                            passwordResetService.resetPassword(
+                                    creatorId,
+                                    identityId
+                            );
+
+                    generatedPassword[0] =
+                            result.temporaryPassword();
+
+                    throw new IllegalStateException(
+                            "SIMULATED_TRANSACTION_FAILURE"
+                    );
+                })
+        );
+
+
+        assertNotNull(generatedPassword[0]);
+
+
+        // Existing password should remain valid after rollback.
+
+        StaffAuthenticationResult login =
+                authenticationService.authenticate(
+                        new StaffLoginRequest(
+                                STAFF_EMAIL,
+                                PERMANENT_PASSWORD
+                        )
+                );
+
+        assertEquals(
+                StaffAuthenticationStatus.PASSWORD_VERIFIED,
+                login.status()
+        );
+
+        assertFalse(login.requiresPasswordChange());
+
+
+        // Rolled-back temporary password must be invalid.
+
+        AveraException exception = assertThrows(
+
+                AveraException.class,
+
+                () -> authenticationService.authenticate(
+                        new StaffLoginRequest(
+                                STAFF_EMAIL,
+                                generatedPassword[0]
+                        )
+                )
+        );
+
+        assertEquals(
+                "INVALID_CREDENTIALS",
+                exception.getCode()
+        );
+    }
+
+
+
+
+    @Test
+    void allowsOnlyOneConcurrentTemporaryPasswordChange()
+            throws Exception {
+
+        StaffProvisioningResult provisioning =
+                provisionStaff();
+
+
+        try (var executor =
+                     Executors.newFixedThreadPool(2)) {
+
+            CountDownLatch ready =
+                    new CountDownLatch(2);
+
+            CountDownLatch start =
+                    new CountDownLatch(1);
+
+
+            Callable<String> operation = () -> {
+
+                ready.countDown();
+
+                if (!start.await(10, TimeUnit.SECONDS)) {
+
+                    throw new IllegalStateException(
+                            "Concurrent test start timeout"
+                    );
+                }
+
+
+                try {
+
+                    changeTemporaryPassword(
+
+                            provisioning,
+
+                            PERMANENT_PASSWORD
+                    );
+
+                    return "SUCCESS";
+
+                } catch (AveraException ex) {
+
+                    return ex.getCode();
+                }
+            };
+
+
+            var first = executor.submit(operation);
+
+            var second = executor.submit(operation);
+
+
+            boolean bothReady =
+                    ready.await(10, TimeUnit.SECONDS);
+
+            start.countDown();
+
+            assertTrue(bothReady);
+
+
+            String firstResult =
+                    first.get(20, TimeUnit.SECONDS);
+
+            String secondResult =
+                    second.get(20, TimeUnit.SECONDS);
+
+
+            List<String> results =
+                    java.util.stream.Stream.of(
+
+                            firstResult,
+
+                            secondResult
+
+                    ).sorted().toList();
+
+
+            assertEquals(
+
+                    List.of(
+                            "INVALID_CREDENTIALS",
+                            "SUCCESS"
+                    ),
+
+                    results
+            );
+        }
+
+
+        StaffAuthenticationResult login =
+                authenticationService.authenticate(
+
+                        new StaffLoginRequest(
+
+                                STAFF_EMAIL,
+
+                                PERMANENT_PASSWORD
+                        )
+                );
+
+
+        assertEquals(
+
+                StaffAuthenticationStatus.PASSWORD_VERIFIED,
+
+                login.status()
+        );
+
+
+        assertFalse(
+                login.requiresPasswordChange()
+        );
+    }
+
+
+
+
+
+    private StaffProvisioningResult provisionStaff() {
+
+        return staffAccountService.createStaff(
+
+                creatorId,
+
+                new StaffAccountRequest(
+
+                        STAFF_MOBILE,
+
+                        STAFF_EMAIL,
+
+                        "ADMIN"
+                )
+        );
+    }
+
+
+    private StaffPasswordChangeResult changeTemporaryPassword(
+
+            StaffProvisioningResult provisioning,
+
+            String newPassword
+    ) {
+
+        return passwordChangeService.changePassword(
+
+                new StaffPasswordChangeRequest(
+
+                        STAFF_EMAIL,
+
+                        provisioning.temporaryPassword(),
+
+                        newPassword
+                )
+        );
+    }
+
+
+    private void assertPendingActivation(UUID identityId) {
+
+        String status = jdbcTemplate.queryForObject("""
+            SELECT status
+            FROM auth_identities
+            WHERE id = ?
+            """,
+
+                String.class,
+
+                identityId
+        );
+
+        Boolean mustChangePassword =
+                jdbcTemplate.queryForObject("""
+                    SELECT must_change_password
+                    FROM auth_password_credentials
+                    WHERE identity_id = ?
+                    """,
+
+                        Boolean.class,
+
+                        identityId
+                );
+
+        assertEquals("PENDING_ACTIVATION", status);
+
+        assertEquals(true, mustChangePassword);
     }
 
 
