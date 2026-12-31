@@ -49,6 +49,21 @@ public class SecurityConfig {
                         )
                 );
 
+        boolean localStaffEndpointsEnabled =
+
+                environment.acceptsProfiles(
+                        Profiles.of("(dev | test) & !prod")
+                )
+
+                        && environment.getProperty(
+
+                        "avera.auth.staff-login.http-enabled",
+
+                        Boolean.class,
+
+                        false
+                );
+
         System.out.println("development: " + development);
 
         http
@@ -95,6 +110,18 @@ public class SecurityConfig {
                                 "/api/v1/auth/customer/otp/request",
 
                                 "/api/v1/auth/customer/otp/verify"
+
+                        ).permitAll();
+                    }
+                    if (localStaffEndpointsEnabled) {
+
+                        authorize.requestMatchers(
+
+                                HttpMethod.POST,
+
+                                "/api/v1/auth/staff/login",
+
+                                "/api/v1/auth/staff/password/change"
 
                         ).permitAll();
                     }

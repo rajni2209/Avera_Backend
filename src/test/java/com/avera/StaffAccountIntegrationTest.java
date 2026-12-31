@@ -17,6 +17,11 @@ import com.avera.auth.internal.dto.StaffPasswordChangeResult;
 import com.avera.auth.internal.service.StaffPasswordChangeService;
 import com.avera.auth.internal.dto.StaffPasswordResetResult;
 import com.avera.auth.internal.service.StaffPasswordResetService;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.test.web.servlet.MockMvc;
+
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 import java.util.List;
 import java.util.concurrent.Callable;
@@ -43,7 +48,11 @@ import java.net.InetAddress;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-@SpringBootTest
+@SpringBootTest(properties = {
+
+        "avera.auth.staff-login.http-enabled=true"
+})
+@AutoConfigureMockMvc
 @ActiveProfiles("test")
 class StaffAccountIntegrationTest {
 
@@ -76,6 +85,9 @@ class StaffAccountIntegrationTest {
 
     @Autowired
     private StaffPasswordResetService passwordResetService;
+
+    @Autowired
+    private MockMvc mockMvc;
 
     private InetAddress clientAddress;
 
@@ -2557,6 +2569,198 @@ class StaffAccountIntegrationTest {
 
         assertPendingActivation(
                 provisioning.account().identityId()
+        );
+    }
+
+    private org.springframework.test.web.servlet.ResultActions
+    performStaffLogin(String password) throws Exception {
+
+        String json = JsonMapper.builder().build()
+
+                .writeValueAsString(
+
+                        new StaffLoginRequest(
+                                STAFF_EMAIL,
+                                password
+                        )
+                );
+
+        return mockMvc.perform(
+
+                post("/api/v1/auth/staff/login")
+
+                        .with(request -> {
+
+                            request.setRemoteAddr(
+                                    clientAddress.getHostAddress()
+                            );
+
+                            return request;
+                        })
+
+                        .contentType("application/json")
+
+                        .content(json)
+        );
+    }
+
+    @Test
+    void completesStaffActivationThroughHttpApis()
+            throws Exception {
+
+        StaffProvisioningResult provisioning =
+                provisionStaff();
+
+
+        // 1. Login using generated temporary password.
+
+        performStaffLogin(
+                provisioning.temporaryPassword()
+        )
+
+                .andExpect(status().isOk())
+
+                .andExpect(jsonPath("$.status")
+                        .value("PASSWORD_CHANGE_REQUIRED"))
+
+                .andExpect(jsonPath("$.mustChangePassword")
+                        .value(true));
+
+
+        // 2. Complete mandatory password change.
+
+        performStaffPasswordChange(
+
+                provisioning.temporaryPassword(),
+
+                PERMANENT_PASSWORD
+
+        )
+
+                .andExpect(status().isOk())
+
+                .andExpect(jsonPath("$.status")
+                        .value("PASSWORD_CHANGED"))
+
+                .andExpect(jsonPath("$.accountStatus")
+                        .value("ACTIVE"));
+
+
+        // 3. Old temporary password must be rejected.
+
+        performStaffLogin(
+                provisioning.temporaryPassword()
+        )
+
+                .andExpect(status().isUnauthorized())
+
+                .andExpect(jsonPath("$.code")
+                        .value("INVALID_CREDENTIALS"));
+
+
+        // 4. Login using new permanent password.
+
+        performStaffLogin(PERMANENT_PASSWORD)
+
+                .andExpect(status().isOk())
+
+                .andExpect(jsonPath("$.status")
+                        .value("PASSWORD_VERIFIED"))
+
+                .andExpect(jsonPath("$.mustChangePassword")
+                        .value(false))
+
+                .andExpect(jsonPath("$.sessionIssued")
+                        .value(false));
+    }
+
+    @Test
+    void enforcesStaffLoginRateLimitThroughHttp()
+            throws Exception {
+
+        StaffProvisioningResult provisioning =
+                provisionStaff();
+
+
+        for (int i = 0; i < 10; i++) {
+
+            performStaffLogin("WrongPass82")
+
+                    .andExpect(status().isUnauthorized())
+
+                    .andExpect(jsonPath("$.code")
+                            .value("INVALID_CREDENTIALS"));
+        }
+
+
+        performStaffLogin(
+                provisioning.temporaryPassword()
+        )
+
+                .andExpect(status().isTooManyRequests())
+
+                .andExpect(jsonPath("$.code")
+                        .value("STAFF_LOGIN_RATE_LIMITED"));
+
+
+        performStaffPasswordChange(
+
+                provisioning.temporaryPassword(),
+
+                PERMANENT_PASSWORD
+
+        )
+
+                .andExpect(status().isTooManyRequests())
+
+                .andExpect(jsonPath("$.code")
+                        .value("STAFF_LOGIN_RATE_LIMITED"));
+
+
+        assertPendingActivation(
+                provisioning.account().identityId()
+        );
+    }
+
+    private org.springframework.test.web.servlet.ResultActions
+    performStaffPasswordChange(
+
+            String currentPassword,
+
+            String newPassword
+
+    ) throws Exception {
+
+        String json = JsonMapper.builder().build()
+
+                .writeValueAsString(
+
+                        new StaffPasswordChangeRequest(
+
+                                STAFF_EMAIL,
+
+                                currentPassword,
+
+                                newPassword
+                        )
+                );
+
+        return mockMvc.perform(
+
+                post("/api/v1/auth/staff/password/change")
+
+                        .with(request -> {
+
+                            request.setRemoteAddr(
+                                    clientAddress.getHostAddress()
+                            );
+
+                            return request;
+                        })
+
+                        .contentType("application/json")
+
+                        .content(json)
         );
     }
 

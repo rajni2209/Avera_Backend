@@ -1,0 +1,475 @@
+package com.avera;
+
+import com.avera.auth.api.IdentityStatus;
+
+import com.avera.auth.internal.dto.*;
+import com.avera.auth.internal.service.StaffAuthenticationService;
+import com.avera.auth.internal.service.StaffPasswordChangeService;
+
+import com.avera.common.api.AveraException;
+
+import org.junit.jupiter.api.Test;
+
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
+
+import java.net.InetAddress;
+import java.time.Instant;
+import java.util.UUID;
+
+import static org.hamcrest.Matchers.containsString;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+
+@SpringBootTest(properties = {
+
+        "avera.auth.staff-login.http-enabled=true"
+})
+@AutoConfigureMockMvc
+@ActiveProfiles("test")
+class StaffAuthenticationControllerIntegrationTest {
+
+    private static final String LOGIN_URL =
+            "/api/v1/auth/staff/login";
+
+    private static final String CHANGE_URL =
+            "/api/v1/auth/staff/password/change";
+
+    private static final UUID IDENTITY_ID =
+            UUID.randomUUID();
+
+    private static final Instant NOW =
+            Instant.parse("2026-12-31T10:00:00Z");
+
+    private static final String LOGIN_JSON = """
+            {
+                "identifier": "manager@example.test",
+                "password": "River@82"
+            }
+            """;
+
+    private static final String CHANGE_JSON = """
+            {
+                "identifier": "manager@example.test",
+                "currentPassword": "TempPassword82",
+                "newPassword": "River@82"
+            }
+            """;
+
+
+    @Autowired
+    private MockMvc mockMvc;
+
+    @MockitoBean
+    private StaffAuthenticationService authenticationService;
+
+    @MockitoBean
+    private StaffPasswordChangeService passwordChangeService;
+
+
+    // TEST 1: Permanent password login.
+
+    @Test
+    void acceptsValidStaffLogin() throws Exception {
+
+        mockLogin(
+                StaffAuthenticationStatus.PASSWORD_VERIFIED
+        );
+
+        login()
+
+                .andExpect(status().isOk())
+
+                .andExpect(jsonPath("$.status")
+                        .value("PASSWORD_VERIFIED"))
+
+                .andExpect(jsonPath("$.mustChangePassword")
+                        .value(false))
+
+                .andExpect(jsonPath("$.sessionIssued")
+                        .value(false))
+
+                .andExpect(jsonPath("$.identityId")
+                        .doesNotExist())
+
+                .andExpect(jsonPath("$.accessToken")
+                        .doesNotExist())
+
+                .andExpect(header().string(
+                        "Cache-Control",
+                        containsString("no-store")
+                ));
+
+
+        verify(authenticationService).authenticate(
+
+                eq(InetAddress.getByName("127.0.0.1")),
+
+                eq(new StaffLoginRequest(
+                        "manager@example.test",
+                        "River@82"
+                ))
+        );
+    }
+
+
+    // TEST 2: Temporary password login.
+
+    @Test
+    void requiresMandatoryPasswordChange() throws Exception {
+
+        mockLogin(
+                StaffAuthenticationStatus.PASSWORD_CHANGE_REQUIRED
+        );
+
+        login()
+
+                .andExpect(status().isOk())
+
+                .andExpect(jsonPath("$.status")
+                        .value("PASSWORD_CHANGE_REQUIRED"))
+
+                .andExpect(jsonPath("$.mustChangePassword")
+                        .value(true))
+
+                .andExpect(jsonPath("$.sessionIssued")
+                        .value(false));
+    }
+
+
+    // TEST 3: Successful password change.
+
+    @Test
+    void changesPasswordSuccessfully() throws Exception {
+
+        when(passwordChangeService.changePassword(
+
+                any(InetAddress.class),
+
+                any(StaffPasswordChangeRequest.class)
+
+        )).thenReturn(
+
+                new StaffPasswordChangeResult(
+
+                        IDENTITY_ID,
+
+                        IdentityStatus.ACTIVE,
+
+                        false,
+
+                        NOW
+                )
+        );
+
+
+        changePassword()
+
+                .andExpect(status().isOk())
+
+                .andExpect(jsonPath("$.status")
+                        .value("PASSWORD_CHANGED"))
+
+                .andExpect(jsonPath("$.accountStatus")
+                        .value("ACTIVE"))
+
+                .andExpect(jsonPath("$.mustChangePassword")
+                        .value(false))
+
+                .andExpect(jsonPath("$.sessionIssued")
+                        .value(false))
+
+                .andExpect(jsonPath("$.identityId")
+                        .doesNotExist())
+
+                .andExpect(header().string(
+                        "Cache-Control",
+                        containsString("no-store")
+                ));
+    }
+
+
+    // TEST 4: Incorrect credentials.
+
+    @Test
+    void rejectsInvalidCredentials() throws Exception {
+
+        mockLoginFailure(
+
+                AveraException.Kind.UNAUTHORIZED,
+
+                "INVALID_CREDENTIALS"
+        );
+
+        login()
+
+                .andExpect(status().isUnauthorized())
+
+                .andExpect(jsonPath("$.code")
+                        .value("INVALID_CREDENTIALS"));
+    }
+
+
+    // TEST 5: Redis rate limit exceeded.
+
+    @Test
+    void rejectsRateLimitedLogin() throws Exception {
+
+        mockLoginFailure(
+
+                AveraException.Kind.TOO_MANY_REQUESTS,
+
+                "STAFF_LOGIN_RATE_LIMITED"
+        );
+
+        login()
+
+                .andExpect(status().isTooManyRequests())
+
+                .andExpect(jsonPath("$.code")
+                        .value("STAFF_LOGIN_RATE_LIMITED"));
+    }
+
+
+    // TEST 6: Redis unavailable.
+
+    @Test
+    void rejectsLoginWhenRedisIsUnavailable()
+            throws Exception {
+
+        mockLoginFailure(
+
+                AveraException.Kind.SERVICE_UNAVAILABLE,
+
+                "STAFF_AUTH_SERVICE_UNAVAILABLE"
+        );
+
+        login()
+
+                .andExpect(status().isServiceUnavailable())
+
+                .andExpect(jsonPath("$.code")
+                        .value("STAFF_AUTH_SERVICE_UNAVAILABLE"));
+    }
+
+
+    // TEST 7: Oversized request password.
+
+    @Test
+    void rejectsOversizedPassword() throws Exception {
+
+        String json = """
+                {
+                    "identifier": "manager@example.test",
+                    "password": "%s"
+                }
+                """.formatted("a".repeat(257));
+
+
+        mockMvc.perform(
+
+                        post(LOGIN_URL)
+
+                                .with(request -> {
+
+                                    request.setRemoteAddr("127.0.0.1");
+
+                                    return request;
+                                })
+
+                                .contentType("application/json")
+
+                                .content(json)
+                )
+
+                .andExpect(status().isBadRequest())
+
+                .andExpect(jsonPath("$.code")
+                        .value("VALIDATION_FAILED"));
+
+
+        verifyNoInteractions(authenticationService);
+    }
+
+
+    // TEST 8: Reject remote client and spoofed IP header.
+
+    @Test
+    void rejectsNonLoopbackLogin() throws Exception {
+
+        mockMvc.perform(
+
+                        post(LOGIN_URL)
+
+                                .with(request -> {
+
+                                    request.setRemoteAddr("203.0.113.20");
+
+                                    return request;
+                                })
+
+                                .header(
+                                        "X-Forwarded-For",
+                                        "127.0.0.1"
+                                )
+
+                                .contentType("application/json")
+
+                                .content(LOGIN_JSON)
+                )
+
+                .andExpect(status().isForbidden())
+
+                .andExpect(jsonPath("$.code")
+                        .value("LOCAL_AUTH_ACCESS_REQUIRED"));
+
+
+        verifyNoInteractions(authenticationService);
+    }
+
+
+    // TEST 9: GET is not permitted.
+
+    @Test
+    void rejectsGetLoginRequest() throws Exception {
+
+        mockMvc.perform(get(LOGIN_URL))
+
+                .andExpect(status().isUnauthorized());
+
+
+        verifyNoInteractions(authenticationService);
+    }
+
+
+    // TEST 10: New password violates policy.
+
+    @Test
+    void rejectsInvalidNewPassword() throws Exception {
+
+        when(passwordChangeService.changePassword(
+
+                any(InetAddress.class),
+
+                any(StaffPasswordChangeRequest.class)
+
+        )).thenThrow(
+
+                new AveraException(
+
+                        AveraException.Kind.BAD_REQUEST,
+
+                        "INVALID_PASSWORD",
+
+                        "Invalid new password."
+                )
+        );
+
+
+        changePassword()
+
+                .andExpect(status().isBadRequest())
+
+                .andExpect(jsonPath("$.code")
+                        .value("INVALID_PASSWORD"));
+    }
+
+
+    // -------------------------------------------------
+    // Helpers
+    // -------------------------------------------------
+
+    private void mockLogin(
+            StaffAuthenticationStatus status
+    ) {
+
+        when(authenticationService.authenticate(
+
+                any(InetAddress.class),
+
+                any(StaffLoginRequest.class)
+
+        )).thenReturn(
+
+                new StaffAuthenticationResult(
+
+                        IDENTITY_ID,
+
+                        status,
+
+                        NOW
+                )
+        );
+    }
+
+
+    private void mockLoginFailure(
+
+            AveraException.Kind kind,
+
+            String code
+    ) {
+
+        when(authenticationService.authenticate(
+
+                any(InetAddress.class),
+
+                any(StaffLoginRequest.class)
+
+        )).thenThrow(
+
+                new AveraException(
+                        kind,
+                        code,
+                        "Authentication request rejected."
+                )
+        );
+    }
+
+
+    private ResultActions login() throws Exception {
+
+        return mockMvc.perform(
+
+                post(LOGIN_URL)
+
+                        .with(request -> {
+
+                            request.setRemoteAddr("127.0.0.1");
+
+                            return request;
+                        })
+
+                        .contentType("application/json")
+
+                        .content(LOGIN_JSON)
+        );
+    }
+
+
+    private ResultActions changePassword() throws Exception {
+
+        return mockMvc.perform(
+
+                post(CHANGE_URL)
+
+                        .with(request -> {
+
+                            request.setRemoteAddr("127.0.0.1");
+
+                            return request;
+                        })
+
+                        .contentType("application/json")
+
+                        .content(CHANGE_JSON)
+        );
+    }
+}
