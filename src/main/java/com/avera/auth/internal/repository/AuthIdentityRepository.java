@@ -98,4 +98,15 @@ public interface AuthIdentityRepository extends JpaRepository<AuthIdentity, UUID
             Instant now
     );
 
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("""
+        SELECT i
+        FROM AuthIdentity i
+        WHERE i.id = :identityId
+        """)
+    Optional<AuthIdentity> findByIdForUpdate(
+            @Param("identityId") UUID identityId
+    );
+
 }
