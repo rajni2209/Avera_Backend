@@ -88,5 +88,5 @@ avera:
       mode: DISABLED
 
     password:
-      min-length: 15
-      max-length: 128
+      min-length: 8
+      max-length: 15

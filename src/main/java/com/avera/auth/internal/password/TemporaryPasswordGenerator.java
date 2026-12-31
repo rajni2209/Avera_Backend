@@ -15,7 +15,7 @@ public class TemporaryPasswordGenerator {
                     + "0123456789"
                     + "-_";
 
-    private static final int DEFAULT_LENGTH = 32;
+    private static final int DEFAULT_LENGTH = 15;
 
     private final SecureRandom secureRandom =
             new SecureRandom();
@@ -33,9 +33,14 @@ public class TemporaryPasswordGenerator {
 
     public String generate() {
 
-        int length = Math.max(
-                DEFAULT_LENGTH,
-                properties.minLength()
+        int length = Math.min(
+
+                properties.maxLength(),
+
+                Math.max(
+                        DEFAULT_LENGTH,
+                        properties.minLength()
+                )
         );
 
         StringBuilder password =

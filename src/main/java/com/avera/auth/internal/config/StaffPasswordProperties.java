@@ -11,11 +11,11 @@ import org.springframework.validation.annotation.Validated;
 @ConfigurationProperties(prefix = "avera.auth.password")
 public record StaffPasswordProperties(
 
-        @Min(15)
-        @Max(128)
+        @Min(8)
+        @Max(15)
         int minLength,
 
-        @Min(64)
+        @Min(15)
         @Max(128)
         int maxLength
 

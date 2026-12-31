@@ -41,7 +41,7 @@ class TemporaryPasswordGeneratorTest {
         assertNotNull(password);
 
         assertEquals(
-                32,
+                15,
                 password.length()
         );
     }
@@ -54,7 +54,7 @@ class TemporaryPasswordGeneratorTest {
 
         assertTrue(
                 password.matches(
-                        "[A-Za-z0-9_-]{32}"
+                        "[A-Za-z0-9_-]{15}"
                 )
         );
     }

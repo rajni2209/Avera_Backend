@@ -17,7 +17,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class StaffPasswordServiceTest {
 
     private static final String PASSWORD =
-            "Mountain River Coffee";
+            "River Coffee";
 
     private StaffPasswordPolicy passwordPolicy;
 
@@ -28,7 +28,7 @@ class StaffPasswordServiceTest {
     void setUp() {
 
         StaffPasswordProperties properties =
-                new StaffPasswordProperties(15, 128);
+                new StaffPasswordProperties(8, 15);
 
 
         passwordPolicy =
@@ -83,22 +83,16 @@ class StaffPasswordServiceTest {
     @Test
     void acceptsPasswordAtMinimumLength() {
 
-        String password = "RiverMountain24";
+        String password = "River@82";
 
         assertEquals(
-
-                15,
-
+                8,
                 password.length()
         );
 
         assertEquals(
-
                 password,
-
-                passwordPolicy.validateNewPassword(
-                        password
-                )
+                passwordPolicy.validateNewPassword(password)
         );
     }
 
@@ -111,7 +105,7 @@ class StaffPasswordServiceTest {
                 AveraException.class,
 
                 () -> passwordPolicy
-                        .validateNewPassword("short123")
+                        .validateNewPassword("short12")
         );
 
 
@@ -127,24 +121,16 @@ class StaffPasswordServiceTest {
     @Test
     void acceptsPasswordAtMaximumLength() {
 
-        String password = "River123".repeat(16);
-
+        String password = "RiverMountain24";
 
         assertEquals(
-
-                128,
-
+                15,
                 password.length()
         );
 
-
         assertEquals(
-
                 password,
-
-                passwordPolicy.validateNewPassword(
-                        password
-                )
+                passwordPolicy.validateNewPassword(password)
         );
     }
 
@@ -152,14 +138,17 @@ class StaffPasswordServiceTest {
     @Test
     void rejectsPasswordExceedingMaximumLength() {
 
-        assertThrows(
+        AveraException exception = assertThrows(
 
                 AveraException.class,
 
                 () -> passwordPolicy
-                        .validateNewPassword(
-                                "a".repeat(129)
-                        )
+                        .validateNewPassword("a".repeat(16))
+        );
+
+        assertEquals(
+                "INVALID_PASSWORD",
+                exception.getCode()
         );
     }
 
@@ -201,7 +190,7 @@ class StaffPasswordServiceTest {
 
                 () -> passwordPolicy
                         .validateNewPassword(
-                                "password123456789"
+                                "password123"
                         )
         );
 
@@ -223,16 +212,11 @@ class StaffPasswordServiceTest {
                 AveraException.class,
 
                 () -> passwordPolicy
-                        .validateNewPassword(
-                                "AVERACOFFEE12345"
-                        )
+                        .validateNewPassword("AVERA@2026")
         );
 
-
         assertEquals(
-
                 "PASSWORD_TOO_COMMON",
-
                 exception.getCode()
         );
     }
@@ -257,7 +241,7 @@ class StaffPasswordServiceTest {
     void preservesIntentionalSpaces() {
 
         String password =
-                " Mountain River Coffee ";
+                "River Coffee ";
 
 
         assertEquals(
@@ -433,10 +417,10 @@ class StaffPasswordServiceTest {
     void matchesEquivalentUnicodeRepresentations() {
 
         String composed =
-                "Mountain Caf\u00e9 Coffee";
+                "Caf\u00e9 Coffee";
 
         String decomposed =
-                "Mountain Cafe\u0301 Coffee";
+                "Cafe\u0301 Coffee";
 
 
         String encodedPassword =
@@ -557,4 +541,5 @@ class StaffPasswordServiceTest {
                 )
         );
     }
+
 }

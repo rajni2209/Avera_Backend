@@ -112,7 +112,7 @@ class StaffAccountIntegrationTest {
         assertNotNull(temporaryPassword);
 
         assertEquals(
-                32,
+                15,
                 temporaryPassword.length()
         );
 
@@ -822,7 +822,7 @@ class StaffAccountIntegrationTest {
 
         String encodedPassword =
                 passwordService.encodeNewPassword(
-                        "Administrator Test Password"
+                        "Adm!Test29Q"
                 );
 
 
