@@ -23,6 +23,9 @@ import com.avera.auth.internal.repository.RoleRepository;
 import com.avera.auth.internal.validation.MobileNumberNormalizer;
 import com.avera.auth.internal.validation.StaffEmailNormalizer;
 
+import com.avera.auth.internal.dto.StaffProvisioningResult;
+import com.avera.auth.internal.password.TemporaryPasswordGenerator;
+
 import com.avera.common.api.AveraException;
 
 import jakarta.persistence.EntityManager;
@@ -52,6 +55,8 @@ public class StaffAccountService {
                     "FINANCE_EXECUTIVE"
             );
 
+    private final TemporaryPasswordGenerator temporaryPasswordGenerator;
+
     private final AuthIdentityRepository identityRepository;
 
     private final RoleRepository roleRepository;
@@ -73,6 +78,7 @@ public class StaffAccountService {
 
     public StaffAccountService(
 
+            TemporaryPasswordGenerator temporaryPasswordGenerator,
             AuthIdentityRepository identityRepository,
             RoleRepository roleRepository,
             IdentityRoleRepository identityRoleRepository,
@@ -84,6 +90,7 @@ public class StaffAccountService {
             @Qualifier("otpClock") Clock clock
     ) {
 
+        this.temporaryPasswordGenerator = temporaryPasswordGenerator;
         this.identityRepository = identityRepository;
         this.roleRepository = roleRepository;
         this.identityRoleRepository = identityRoleRepository;
@@ -97,20 +104,19 @@ public class StaffAccountService {
 
 
     @Transactional
-    public StaffAccountResult createStaff(
+    public StaffProvisioningResult createStaff(
 
             UUID creatorIdentityId,
 
-            StaffAccountRequest request,
-
-            String temporaryPassword
+            StaffAccountRequest request
     ) {
 
         // 1. Validate creator authorization.
 
         validateCreator(creatorIdentityId);
 
-        // 2. Validate and normalize staff identifiers.
+
+        // 2. Validate and normalize staff details.
 
         if (request == null) {
 
@@ -150,14 +156,14 @@ public class StaffAccountService {
         }
 
 
-        // 4. Validate the requested staff role.
+        // 4. Validate role assignment.
 
         Role role = resolveAssignableRole(
                 request.roleCode()
         );
 
 
-        // 5. Check for duplicate staff identities.
+        // 5. Prevent duplicate staff accounts.
 
         validateUniqueIdentifiers(
                 mobileNumber,
@@ -165,7 +171,10 @@ public class StaffAccountService {
         );
 
 
-        // 6. Encode the temporary password.
+        // 6. Generate and encode temporary password.
+
+        String temporaryPassword =
+                temporaryPasswordGenerator.generate();
 
         String encodedPassword =
                 passwordService.encodeNewPassword(
@@ -175,7 +184,7 @@ public class StaffAccountService {
         Instant now = clock.instant();
 
 
-        // 7. Create the staff identity.
+        // 7. Create staff identity.
 
         AuthIdentity identity = AuthIdentity.createStaff(
 
@@ -203,7 +212,7 @@ public class StaffAccountService {
         }
 
 
-        // 8. Create temporary password credentials.
+        // 8. Create password credentials.
 
         PasswordCredential credential =
                 PasswordCredential.createTemporaryCredential(
@@ -218,7 +227,7 @@ public class StaffAccountService {
         entityManager.persist(credential);
 
 
-        // 9. Assign the staff role.
+        // 9. Assign the requested staff role.
 
         IdentityRole assignment = IdentityRole.assign(
 
@@ -232,24 +241,35 @@ public class StaffAccountService {
         entityManager.persist(assignment);
 
 
-        // 10. Flush pending database changes.
+        // 10. Flush database changes.
 
         entityManager.flush();
 
 
-        // 11. Return the creation result.
+        // 11. Prepare provisioning result.
 
-        return new StaffAccountResult(
+        StaffAccountResult account =
+                new StaffAccountResult(
 
-                identity.getId(),
+                        identity.getId(),
 
-                role.getCode(),
+                        role.getCode(),
 
-                identity.getStatus(),
+                        identity.getStatus(),
 
-                true,
+                        true,
 
-                now
+                        now
+                );
+
+
+        // 12. Return generated credential for handover.
+
+        return new StaffProvisioningResult(
+
+                account,
+
+                temporaryPassword
         );
     }
 

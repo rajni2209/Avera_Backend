@@ -7,12 +7,14 @@ import com.avera.auth.internal.dto.StaffAccountResult;
 
 import com.avera.auth.internal.password.StaffPasswordService;
 import com.avera.auth.internal.service.StaffAccountService;
+import com.avera.auth.internal.dto.StaffProvisioningResult;
 
 import com.avera.common.api.AveraException;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.json.JsonMapper;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -38,8 +40,6 @@ class StaffAccountIntegrationTest {
     private static final String STAFF_MOBILE =
             "+12025550190";
 
-    private static final String TEMPORARY_PASSWORD =
-            "Temporary Test Password 2026";
 
 
     @Autowired
@@ -85,85 +85,58 @@ class StaffAccountIntegrationTest {
     @Test
     void createsStaffAccountSuccessfully() {
 
-        StaffAccountResult result = createStaff(
+        StaffProvisioningResult provisioning =
+                staffAccountService.createStaff(
 
-                STAFF_MOBILE,
+                        creatorId,
 
-                STAFF_EMAIL,
+                        new StaffAccountRequest(
 
-                "ADMIN"
-        );
+                                STAFF_MOBILE,
+
+                                STAFF_EMAIL,
+
+                                "ADMIN"
+                        )
+                );
+
+        StaffAccountResult result =
+                provisioning.account();
+
+        String temporaryPassword =
+                provisioning.temporaryPassword();
 
 
         assertNotNull(result.identityId());
+
+        assertNotNull(temporaryPassword);
+
+        assertEquals(
+                32,
+                temporaryPassword.length()
+        );
 
         assertEquals(
                 IdentityStatus.PENDING_ACTIVATION,
                 result.status()
         );
 
-        assertEquals("ADMIN", result.roleCode());
-
-        assertTrue(result.mustChangePassword());
-
-
         assertEquals(
-
-                "STAFF",
-
-                jdbcTemplate.queryForObject("""
-                        SELECT identity_type
-                        FROM auth_identities
-                        WHERE id = ?
-                        """,
-
-                        String.class,
-
-                        result.identityId()
-                )
+                "ADMIN",
+                result.roleCode()
         );
 
-
-        assertEquals(
-
-                STAFF_EMAIL,
-
-                jdbcTemplate.queryForObject("""
-                        SELECT email
-                        FROM auth_identities
-                        WHERE id = ?
-                        """,
-
-                        String.class,
-
-                        result.identityId()
-                )
-        );
-
-
-        assertEquals(
-
-                STAFF_MOBILE,
-
-                jdbcTemplate.queryForObject("""
-                        SELECT mobile_number
-                        FROM auth_identities
-                        WHERE id = ?
-                        """,
-
-                        String.class,
-
-                        result.identityId()
-                )
+        assertTrue(
+                result.mustChangePassword()
         );
 
 
         String storedHash =
                 jdbcTemplate.queryForObject("""
-                        SELECT password_hash
-                        FROM auth_password_credentials
-                        WHERE identity_id = ?
-                        """,
+                    SELECT password_hash
+                    FROM auth_password_credentials
+                    WHERE identity_id = ?
+                    """,
 
                         String.class,
 
@@ -174,7 +147,7 @@ class StaffAccountIntegrationTest {
         assertNotNull(storedHash);
 
         assertNotEquals(
-                TEMPORARY_PASSWORD,
+                temporaryPassword,
                 storedHash
         );
 
@@ -186,7 +159,9 @@ class StaffAccountIntegrationTest {
 
         assertTrue(
                 passwordService.matches(
-                        TEMPORARY_PASSWORD,
+
+                        temporaryPassword,
+
                         storedHash
                 )
         );
@@ -194,36 +169,99 @@ class StaffAccountIntegrationTest {
 
         Boolean mustChangePassword =
                 jdbcTemplate.queryForObject("""
-                        SELECT must_change_password
-                        FROM auth_password_credentials
-                        WHERE identity_id = ?
-                        """,
+                    SELECT must_change_password
+                    FROM auth_password_credentials
+                    WHERE identity_id = ?
+                    """,
 
                         Boolean.class,
 
                         result.identityId()
                 );
 
-        assertEquals(true, mustChangePassword);
+        assertEquals(
+                true,
+                mustChangePassword
+        );
 
 
-        String assignedRole =
+        String identityType =
                 jdbcTemplate.queryForObject("""
-                        SELECT r.code
-                        FROM auth_identity_roles ir
-                        JOIN auth_roles r
-                            ON r.id = ir.role_id
-                        WHERE ir.identity_id = ?
-                        """,
+                    SELECT identity_type
+                    FROM auth_identities
+                    WHERE id = ?
+                    """,
 
                         String.class,
 
                         result.identityId()
                 );
 
-        assertEquals("ADMIN", assignedRole);
+        assertEquals(
+                "STAFF",
+                identityType
+        );
 
-        assertEquals(1, countStaffAccounts());
+
+        String email =
+                jdbcTemplate.queryForObject("""
+                    SELECT email
+                    FROM auth_identities
+                    WHERE id = ?
+                    """,
+
+                        String.class,
+
+                        result.identityId()
+                );
+
+        assertEquals(
+                STAFF_EMAIL,
+                email
+        );
+
+
+        String mobile =
+                jdbcTemplate.queryForObject("""
+                    SELECT mobile_number
+                    FROM auth_identities
+                    WHERE id = ?
+                    """,
+
+                        String.class,
+
+                        result.identityId()
+                );
+
+        assertEquals(
+                STAFF_MOBILE,
+                mobile
+        );
+
+
+        String assignedRole =
+                jdbcTemplate.queryForObject("""
+                    SELECT r.code
+                    FROM auth_identity_roles ir
+                    JOIN auth_roles r
+                        ON r.id = ir.role_id
+                    WHERE ir.identity_id = ?
+                    """,
+
+                        String.class,
+
+                        result.identityId()
+                );
+
+        assertEquals(
+                "ADMIN",
+                assignedRole
+        );
+
+        assertEquals(
+                1,
+                countStaffAccounts()
+        );
     }
 
 
@@ -413,23 +451,28 @@ class StaffAccountIntegrationTest {
                                 STAFF_EMAIL,
 
                                 "ADMIN"
-                        ),
-
-                        TEMPORARY_PASSWORD
+                        )
                 )
         );
 
         assertEquals(
+
                 "STAFF_CREATION_FORBIDDEN",
+
                 exception.getCode()
         );
 
         assertEquals(
+
                 AveraException.Kind.FORBIDDEN,
+
                 exception.getKind()
         );
 
-        assertEquals(0, countStaffAccounts());
+        assertEquals(
+                0,
+                countStaffAccounts()
+        );
     }
 
 
@@ -568,13 +611,10 @@ class StaffAccountIntegrationTest {
     // TEST 12: Reject invalid temporary password
 
     @Test
-    void rejectsInvalidTemporaryPassword() {
+    void doesNotExposeTemporaryPasswordInToString() {
 
-        AveraException exception = assertThrows(
-
-                AveraException.class,
-
-                () -> staffAccountService.createStaff(
+        StaffProvisioningResult provisioning =
+                staffAccountService.createStaff(
 
                         creatorId,
 
@@ -585,18 +625,25 @@ class StaffAccountIntegrationTest {
                                 STAFF_EMAIL,
 
                                 "ADMIN"
-                        ),
+                        )
+                );
 
-                        "short"
+
+        String output = provisioning.toString();
+
+
+        assertFalse(
+                output.contains(
+                        provisioning.temporaryPassword()
                 )
         );
 
-        assertEquals(
-                "INVALID_PASSWORD",
-                exception.getCode()
-        );
 
-        assertEquals(0, countStaffAccounts());
+        assertTrue(
+                output.contains(
+                        "temporaryPassword=REDACTED"
+                )
+        );
     }
 
 
@@ -700,10 +747,9 @@ class StaffAccountIntegrationTest {
                         email,
 
                         roleCode
-                ),
+                )
 
-                TEMPORARY_PASSWORD
-        );
+        ).account();
     }
 
 
@@ -908,4 +954,44 @@ class StaffAccountIntegrationTest {
                 STAFF_MOBILE
         );
     }
+
+    @Test
+    void doesNotExposeTemporaryPasswordInDefaultJson() {
+
+        StaffProvisioningResult provisioning =
+                staffAccountService.createStaff(
+
+                        creatorId,
+
+                        new StaffAccountRequest(
+
+                                STAFF_MOBILE,
+
+                                STAFF_EMAIL,
+
+                                "ADMIN"
+                        )
+                );
+
+        JsonMapper mapper =
+                JsonMapper.builder().build();
+
+        String json =
+                mapper.writeValueAsString(
+                        provisioning
+                );
+
+
+        assertFalse(
+                json.contains(
+                        provisioning.temporaryPassword()
+                )
+        );
+
+        assertFalse(
+                mapper.readTree(json)
+                        .has("temporaryPassword")
+        );
+    }
+
 }
