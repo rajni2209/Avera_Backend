@@ -56,5 +56,7 @@ avera:
       mode: DEVELOPMENT
     otp:
       http-enabled: true
+    staff-login:
+      http-enabled: true
 
 

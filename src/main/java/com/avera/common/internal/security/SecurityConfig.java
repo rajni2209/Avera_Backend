@@ -66,6 +66,30 @@ public class SecurityConfig {
 
         System.out.println("development: " + development);
 
+        System.out.println(
+                "Active profiles: "
+                        + java.util.Arrays.toString(
+                        environment.getActiveProfiles()
+                )
+        );
+
+        System.out.println(
+                "Staff HTTP property: "
+                        + environment.getProperty(
+                        "avera.auth.staff-login.http-enabled"
+                )
+        );
+
+        System.out.println(
+                "Staff endpoints enabled: "
+                        + localStaffEndpointsEnabled
+        );
+
+        System.out.println(
+                "OTP endpoints enabled: "
+                        + localOtpEndpointsEnabled
+        );
+
         http
                 .csrf(AbstractHttpConfigurer::disable)
                 .formLogin(AbstractHttpConfigurer::disable)

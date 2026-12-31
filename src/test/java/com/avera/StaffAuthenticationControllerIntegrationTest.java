@@ -23,6 +23,7 @@ import java.time.Instant;
 import java.util.UUID;
 
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
@@ -472,4 +473,122 @@ class StaffAuthenticationControllerIntegrationTest {
                         .content(CHANGE_JSON)
         );
     }
+
+
+    @Test
+    void rejectsUnauthenticatedStaffCreation() throws Exception {
+
+        mockMvc.perform(
+
+                        post("/api/v1/auth/staff/accounts")
+
+                                .contentType("application/json")
+
+                                .content("""
+                            {
+                                "email": "new@example.test",
+                                "roleCode": "ADMIN"
+                            }
+                            """)
+                )
+
+                .andExpect(status().isUnauthorized());
+    }
+
+
+    @Test
+    void rejectsUnauthenticatedAdministratorPasswordReset()
+            throws Exception {
+
+        mockMvc.perform(
+
+                        post("/api/v1/auth/staff/password/reset")
+
+                                .contentType("application/json")
+
+                                .content("""
+                            {
+                                "identityId": "%s"
+                            }
+                            """.formatted(UUID.randomUUID()))
+                )
+
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void rejectsMalformedLoginJson() throws Exception {
+
+        mockMvc.perform(
+
+                        post(LOGIN_URL)
+
+                                .with(request -> {
+
+                                    request.setRemoteAddr("127.0.0.1");
+
+                                    return request;
+                                })
+
+                                .contentType("application/json")
+
+                                .content("""
+                            {
+                                "identifier":
+                            """)
+                )
+
+                .andExpect(status().isBadRequest());
+
+
+        verifyNoInteractions(authenticationService);
+    }
+
+    @Test
+    void doesNotExposePasswordInValidationError()
+            throws Exception {
+
+        String oversizedPassword =
+                "SensitiveTestPassword".repeat(15);
+
+
+        String json = """
+            {
+                "identifier": "manager@example.test",
+                "password": "%s"
+            }
+            """.formatted(oversizedPassword);
+
+
+        mockMvc.perform(
+
+                        post(LOGIN_URL)
+
+                                .with(request -> {
+
+                                    request.setRemoteAddr("127.0.0.1");
+
+                                    return request;
+                                })
+
+                                .contentType("application/json")
+
+                                .content(json)
+                )
+
+                .andExpect(status().isBadRequest())
+
+                .andExpect(jsonPath("$.code")
+                        .value("VALIDATION_FAILED"))
+
+                .andExpect(content().string(
+                        not(containsString(oversizedPassword))
+                ));
+
+
+        verifyNoInteractions(authenticationService);
+    }
+
+
+
 }

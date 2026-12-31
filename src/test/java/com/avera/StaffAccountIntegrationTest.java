@@ -2764,4 +2764,303 @@ class StaffAccountIntegrationTest {
         );
     }
 
+    @Test
+    void maintainsCustomerAndStaffAuthenticationIsolation() {
+
+        UUID customerIdentityId = UUID.randomUUID();
+
+        jdbcTemplate.update("""
+            INSERT INTO auth_identities (
+                id,
+                identity_type,
+                mobile_number,
+                mobile_verified_at,
+                status,
+                created_at,
+                updated_at
+            )
+            VALUES (
+                ?,
+                'CUSTOMER',
+                ?,
+                CURRENT_TIMESTAMP,
+                'ACTIVE',
+                CURRENT_TIMESTAMP,
+                CURRENT_TIMESTAMP
+            )
+            """,
+                customerIdentityId,
+                STAFF_MOBILE
+        );
+
+        try {
+
+            // Customer identity alone cannot authenticate as staff.
+
+            AveraException exception = assertThrows(
+
+                    AveraException.class,
+
+                    () -> authenticationService.authenticate(
+
+                            clientAddress,
+
+                            new StaffLoginRequest(
+                                    STAFF_MOBILE,
+                                    PERMANENT_PASSWORD
+                            )
+                    )
+            );
+
+            assertEquals(
+                    "INVALID_CREDENTIALS",
+                    exception.getCode()
+            );
+
+
+            // Create a separate staff identity using the same mobile.
+
+            StaffProvisioningResult provisioning =
+                    provisionStaff();
+
+            assertNotEquals(
+                    customerIdentityId,
+                    provisioning.account().identityId()
+            );
+
+
+            // Authentication must resolve the STAFF identity.
+
+            StaffAuthenticationResult result =
+                    authenticationService.authenticate(
+
+                            clientAddress,
+
+                            new StaffLoginRequest(
+                                    STAFF_MOBILE,
+                                    provisioning.temporaryPassword()
+                            )
+                    );
+
+            assertEquals(
+                    provisioning.account().identityId(),
+                    result.identityId()
+            );
+
+            assertTrue(result.requiresPasswordChange());
+
+        } finally {
+
+            jdbcTemplate.update("""
+                DELETE FROM auth_identities
+                WHERE id = ?
+                  AND identity_type = 'CUSTOMER'
+                """,
+                    customerIdentityId
+            );
+        }
+    }
+
+
+    @Test
+    void rejectsStaffManagementByOrdinaryAdministrator() {
+
+        StaffProvisioningResult provisioning =
+                provisionStaff();
+
+
+        UUID adminRoleId = jdbcTemplate.queryForObject("""
+            SELECT id
+            FROM auth_roles
+            WHERE code = 'ADMIN'
+            """,
+                UUID.class
+        );
+
+
+        // Remove the test creator's SUPER_ADMIN privileges.
+
+        jdbcTemplate.update("""
+            UPDATE auth_identity_roles
+            SET role_id = ?
+            WHERE identity_id = ?
+            """,
+                adminRoleId,
+                creatorId
+        );
+
+
+        // Attempt unauthorized account creation.
+
+        AveraException creationException = assertThrows(
+
+                AveraException.class,
+
+                () -> staffAccountService.createStaff(
+
+                        creatorId,
+
+                        new StaffAccountRequest(
+                                STAFF_MOBILE,
+                                STAFF_EMAIL,
+                                "ADMIN"
+                        )
+                )
+        );
+
+        assertEquals(
+                "STAFF_CREATION_FORBIDDEN",
+                creationException.getCode()
+        );
+
+
+        // Attempt unauthorized password reset.
+
+        AveraException resetException = assertThrows(
+
+                AveraException.class,
+
+                () -> passwordResetService.resetPassword(
+
+                        creatorId,
+
+                        provisioning.account().identityId()
+                )
+        );
+
+        assertEquals(
+                "STAFF_PASSWORD_RESET_FORBIDDEN",
+                resetException.getCode()
+        );
+
+
+        // Verify that the rejected reset did not modify the password.
+
+        StaffAuthenticationResult result =
+                authenticationService.authenticate(
+
+                        clientAddress,
+
+                        new StaffLoginRequest(
+                                STAFF_EMAIL,
+                                provisioning.temporaryPassword()
+                        )
+                );
+
+        assertTrue(result.requiresPasswordChange());
+    }
+
+
+    @Test
+    void protectsGeneratedResetPasswordFromAccidentalExposure() {
+
+        StaffProvisioningResult provisioning =
+                provisionStaff();
+
+
+        StaffPasswordResetResult result =
+                passwordResetService.resetPassword(
+
+                        creatorId,
+
+                        provisioning.account().identityId()
+                );
+
+
+        String temporaryPassword =
+                result.temporaryPassword();
+
+        assertNotNull(temporaryPassword);
+
+        assertEquals(15, temporaryPassword.length());
+
+
+        // Verify normal object logging is redacted.
+
+        assertFalse(
+                result.toString().contains(temporaryPassword)
+        );
+
+        assertTrue(
+                result.toString().contains(
+                        "temporaryPassword=REDACTED"
+                )
+        );
+
+
+        // Verify default JSON serialization is redacted.
+
+        JsonMapper mapper = JsonMapper.builder().build();
+
+        String json = mapper.writeValueAsString(result);
+
+        assertFalse(
+                json.contains(temporaryPassword)
+        );
+
+        assertFalse(
+                mapper.readTree(json)
+                        .has("temporaryPassword")
+        );
+    }
+
+
+    @Test
+    void countsSuccessfulAuthenticationAttemptsTowardsRateLimit() {
+
+        StaffProvisioningResult provisioning =
+                provisionStaff();
+
+
+        for (int i = 0; i < 10; i++) {
+
+            StaffAuthenticationResult result =
+                    authenticationService.authenticate(
+
+                            clientAddress,
+
+                            new StaffLoginRequest(
+                                    STAFF_EMAIL,
+                                    provisioning.temporaryPassword()
+                            )
+                    );
+
+            assertTrue(result.requiresPasswordChange());
+        }
+
+
+        AveraException exception = assertThrows(
+
+                AveraException.class,
+
+                () -> authenticationService.authenticate(
+
+                        clientAddress,
+
+                        new StaffLoginRequest(
+                                STAFF_EMAIL,
+                                provisioning.temporaryPassword()
+                        )
+                )
+        );
+
+
+        assertEquals(
+                "STAFF_LOGIN_RATE_LIMITED",
+                exception.getCode()
+        );
+
+        assertEquals(
+                AveraException.Kind.TOO_MANY_REQUESTS,
+                exception.getKind()
+        );
+
+
+        assertPendingActivation(
+                provisioning.account().identityId()
+        );
+    }
+
+
+
 }
