@@ -90,3 +90,9 @@ avera:
     password:
       min-length: 8
       max-length: 15
+
+    staff-login:
+      max-attempts-per-account: 10
+      account-window-seconds: 900
+      max-attempts-per-ip: 60
+      ip-window-seconds: 900

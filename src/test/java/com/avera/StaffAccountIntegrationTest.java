@@ -39,6 +39,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.UUID;
+import java.net.InetAddress;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -76,6 +77,7 @@ class StaffAccountIntegrationTest {
     @Autowired
     private StaffPasswordResetService passwordResetService;
 
+    private InetAddress clientAddress;
 
     private UUID creatorId;
 
@@ -89,7 +91,7 @@ class StaffAccountIntegrationTest {
 
 
     @BeforeEach
-    void setUp() {
+    void setUp() throws Exception {
 
         String database = jdbcTemplate.queryForObject(
 
@@ -101,6 +103,26 @@ class StaffAccountIntegrationTest {
         assertEquals("avera_test", database);
 
         testDatabaseConfirmed = true;
+
+
+        // Generate an isolated loopback address for this test.
+
+        int random = UUID.randomUUID().hashCode();
+
+        clientAddress = InetAddress.getByAddress(
+
+                new byte[] {
+
+                        127,
+
+                        (byte) (random >>> 16),
+
+                        (byte) (random >>> 8),
+
+                        (byte) random
+                }
+        );
+
 
         cleanup();
 
@@ -1042,7 +1064,7 @@ class StaffAccountIntegrationTest {
 
 
         StaffAuthenticationResult result =
-                authenticationService.authenticate(
+                authenticationService.authenticate(clientAddress,
 
                         new StaffLoginRequest(
 
@@ -1113,7 +1135,7 @@ class StaffAccountIntegrationTest {
 
 
         StaffAuthenticationResult result =
-                authenticationService.authenticate(
+                authenticationService.authenticate(clientAddress,
 
                         new StaffLoginRequest(
 
@@ -1159,7 +1181,7 @@ class StaffAccountIntegrationTest {
 
                 AveraException.class,
 
-                () -> authenticationService.authenticate(
+                () -> authenticationService.authenticate(clientAddress,
 
                         new StaffLoginRequest(
 
@@ -1221,7 +1243,7 @@ class StaffAccountIntegrationTest {
 
                 AveraException.class,
 
-                () -> authenticationService.authenticate(
+                () -> authenticationService.authenticate(clientAddress,
 
                         new StaffLoginRequest(
 
@@ -1308,7 +1330,7 @@ class StaffAccountIntegrationTest {
 
 
         StaffAuthenticationResult result =
-                authenticationService.authenticate(
+                authenticationService.authenticate(clientAddress,
 
                         new StaffLoginRequest(
 
@@ -1346,7 +1368,7 @@ class StaffAccountIntegrationTest {
 
                 AveraException.class,
 
-                () -> authenticationService.authenticate(
+                () -> authenticationService.authenticate(clientAddress,
 
                         new StaffLoginRequest(
 
@@ -1469,7 +1491,7 @@ class StaffAccountIntegrationTest {
 
 
         StaffAuthenticationResult login =
-                authenticationService.authenticate(
+                authenticationService.authenticate(clientAddress,
 
                         new StaffLoginRequest(
 
@@ -1511,7 +1533,7 @@ class StaffAccountIntegrationTest {
 
                 AveraException.class,
 
-                () -> authenticationService.authenticate(
+                () -> authenticationService.authenticate(clientAddress,
 
                         new StaffLoginRequest(
 
@@ -1542,7 +1564,7 @@ class StaffAccountIntegrationTest {
 
                 AveraException.class,
 
-                () -> passwordChangeService.changePassword(
+                () -> passwordChangeService.changePassword(clientAddress,
 
                         new StaffPasswordChangeRequest(
 
@@ -1603,7 +1625,7 @@ class StaffAccountIntegrationTest {
 
 
         StaffAuthenticationResult login =
-                authenticationService.authenticate(
+                authenticationService.authenticate(clientAddress,
 
                         new StaffLoginRequest(
 
@@ -1671,7 +1693,7 @@ class StaffAccountIntegrationTest {
 
                 AveraException.class,
 
-                () -> passwordChangeService.changePassword(
+                () -> passwordChangeService.changePassword(clientAddress,
 
                         new StaffPasswordChangeRequest(
 
@@ -1845,7 +1867,7 @@ class StaffAccountIntegrationTest {
 
                 AveraException.class,
 
-                () -> authenticationService.authenticate(
+                () -> authenticationService.authenticate(clientAddress,
                         new StaffLoginRequest(
                                 STAFF_EMAIL,
                                 PERMANENT_PASSWORD
@@ -1862,7 +1884,7 @@ class StaffAccountIntegrationTest {
         // The new temporary password must be accepted.
 
         StaffAuthenticationResult login =
-                authenticationService.authenticate(
+                authenticationService.authenticate(clientAddress,
                         new StaffLoginRequest(
                                 STAFF_EMAIL,
                                 result.temporaryPassword()
@@ -1878,7 +1900,7 @@ class StaffAccountIntegrationTest {
         // Employee completes mandatory password change again.
 
         StaffPasswordChangeResult passwordChange =
-                passwordChangeService.changePassword(
+                passwordChangeService.changePassword(clientAddress,
                         new StaffPasswordChangeRequest(
                                 STAFF_EMAIL,
                                 result.temporaryPassword(),
@@ -1895,7 +1917,7 @@ class StaffAccountIntegrationTest {
 
 
         StaffAuthenticationResult finalLogin =
-                authenticationService.authenticate(
+                authenticationService.authenticate(clientAddress,
                         new StaffLoginRequest(
                                 STAFF_EMAIL,
                                 ALTERNATE_PASSWORD
@@ -1945,7 +1967,7 @@ class StaffAccountIntegrationTest {
 
                 AveraException.class,
 
-                () -> authenticationService.authenticate(
+                () -> authenticationService.authenticate(clientAddress,
                         new StaffLoginRequest(
                                 STAFF_EMAIL,
                                 provisioning.temporaryPassword()
@@ -1960,7 +1982,7 @@ class StaffAccountIntegrationTest {
 
 
         StaffAuthenticationResult login =
-                authenticationService.authenticate(
+                authenticationService.authenticate(clientAddress,
                         new StaffLoginRequest(
                                 STAFF_EMAIL,
                                 result.temporaryPassword()
@@ -2209,7 +2231,7 @@ class StaffAccountIntegrationTest {
         // Existing password should remain valid after rollback.
 
         StaffAuthenticationResult login =
-                authenticationService.authenticate(
+                authenticationService.authenticate(clientAddress,
                         new StaffLoginRequest(
                                 STAFF_EMAIL,
                                 PERMANENT_PASSWORD
@@ -2230,7 +2252,7 @@ class StaffAccountIntegrationTest {
 
                 AveraException.class,
 
-                () -> authenticationService.authenticate(
+                () -> authenticationService.authenticate(clientAddress,
                         new StaffLoginRequest(
                                 STAFF_EMAIL,
                                 generatedPassword[0]
@@ -2338,7 +2360,7 @@ class StaffAccountIntegrationTest {
 
 
         StaffAuthenticationResult login =
-                authenticationService.authenticate(
+                authenticationService.authenticate(clientAddress,
 
                         new StaffLoginRequest(
 
@@ -2393,6 +2415,8 @@ class StaffAccountIntegrationTest {
 
         return passwordChangeService.changePassword(
 
+                clientAddress,
+
                 new StaffPasswordChangeRequest(
 
                         STAFF_EMAIL,
@@ -2435,5 +2459,105 @@ class StaffAccountIntegrationTest {
         assertEquals(true, mustChangePassword);
     }
 
+    @Test
+    void sharesRateLimitAcrossLoginAndPasswordChange() {
+
+        StaffProvisioningResult provisioning =
+                provisionStaff();
+
+
+        // Consume all 10 available authentication attempts.
+
+        for (int i = 0; i < 10; i++) {
+
+            String identifier = i % 2 == 0
+
+                    ? STAFF_EMAIL
+
+                    : STAFF_MOBILE;
+
+
+            AveraException exception = assertThrows(
+
+                    AveraException.class,
+
+                    () -> authenticationService.authenticate(
+
+                            clientAddress,
+
+                            new StaffLoginRequest(
+
+                                    identifier,
+
+                                    "WrongPass82"
+                            )
+                    )
+            );
+
+
+            assertEquals(
+
+                    "INVALID_CREDENTIALS",
+
+                    exception.getCode()
+            );
+        }
+
+
+        // Even the correct password is temporarily restricted.
+
+        AveraException loginException = assertThrows(
+
+                AveraException.class,
+
+                () -> authenticationService.authenticate(
+
+                        clientAddress,
+
+                        new StaffLoginRequest(
+
+                                STAFF_EMAIL,
+
+                                provisioning.temporaryPassword()
+                        )
+                )
+        );
+
+        assertEquals(
+
+                "STAFF_LOGIN_RATE_LIMITED",
+
+                loginException.getCode()
+        );
+
+
+        // Mandatory password change must also be restricted.
+
+        AveraException changeException = assertThrows(
+
+                AveraException.class,
+
+                () -> changeTemporaryPassword(
+
+                        provisioning,
+
+                        PERMANENT_PASSWORD
+                )
+        );
+
+        assertEquals(
+
+                "STAFF_LOGIN_RATE_LIMITED",
+
+                changeException.getCode()
+        );
+
+
+        // Account has not been permanently disabled.
+
+        assertPendingActivation(
+                provisioning.account().identityId()
+        );
+    }
 
 }

@@ -29,7 +29,14 @@ class StaffPasswordConfigurationTest {
 
                             "avera.auth.password.min-length=15",
 
-                            "avera.auth.password.max-length=128"
+                            "avera.auth.password.max-length=128",
+                            "avera.auth.staff-login.max-attempts-per-account=10",
+
+                            "avera.auth.staff-login.account-window-seconds=900",
+
+                            "avera.auth.staff-login.max-attempts-per-ip=60",
+
+                            "avera.auth.staff-login.ip-window-seconds=900"
                     );
 
 

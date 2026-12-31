@@ -19,6 +19,10 @@ import com.avera.auth.internal.repository.PasswordCredentialRepository;
 import com.avera.auth.internal.validation.MobileNumberNormalizer;
 import com.avera.auth.internal.validation.StaffEmailNormalizer;
 
+import com.avera.auth.internal.ratelimit.StaffLoginRateLimiter;
+
+import java.net.InetAddress;
+
 import com.avera.common.api.AveraException;
 
 import lombok.extern.slf4j.Slf4j;
@@ -49,6 +53,8 @@ public class StaffAuthenticationService {
 
     private final String dummyPasswordHash;
 
+    private final StaffLoginRateLimiter rateLimiter;
+
 
     public StaffAuthenticationService(
 
@@ -63,6 +69,8 @@ public class StaffAuthenticationService {
             StaffEmailNormalizer emailNormalizer,
 
             TemporaryPasswordGenerator temporaryPasswordGenerator,
+
+            StaffLoginRateLimiter rateLimiter,
 
             @Qualifier("otpClock") Clock clock
     ) {
@@ -79,6 +87,8 @@ public class StaffAuthenticationService {
 
         this.clock = clock;
 
+        this.rateLimiter = rateLimiter;
+
 
         // Generate a dummy hash once during application startup.
 
@@ -91,58 +101,70 @@ public class StaffAuthenticationService {
 
     @Transactional(readOnly = true)
     public StaffAuthenticationResult authenticate(
+
+            InetAddress clientAddress,
+
             StaffLoginRequest request
     ) {
 
         return authenticateInternal(
+
+                clientAddress,
+
                 request,
+
                 false
         );
     }
 
+
     @Transactional(propagation = Propagation.MANDATORY)
     public StaffAuthenticationResult authenticateForPasswordChange(
+
+            InetAddress clientAddress,
+
             StaffLoginRequest request
     ) {
 
         return authenticateInternal(
+
+                clientAddress,
+
                 request,
+
                 true
         );
     }
 
 
     private StaffAuthenticationResult authenticateInternal(
-
+            InetAddress clientAddress,
             StaffLoginRequest request,
-
             boolean lockForUpdate
     ) {
 
-        // 1. Validate the incoming request.
+        // 1. Apply IP-based rate limiting.
+        rateLimiter.checkIp(clientAddress);
 
+        // 2. Validate the incoming request.
         if (request == null) {
-
             throw invalidCredentials();
         }
 
+        // 3. Resolve the staff identity.
+        AuthIdentity identity = findStaffIdentity(
+                request.identifier(),
+                lockForUpdate
+        ).orElse(null);
 
-        // 2. Resolve the staff identity.
+        // 4. Apply account-based rate limiting.
+        rateLimiter.checkAccount(
+                identity == null ? null : identity.getId(),
+                request.identifier()
+        );
 
-        AuthIdentity identity =
-                findStaffIdentity(
-
-                        request.identifier(),
-
-                        lockForUpdate
-
-                ).orElse(null);
-
-
-        // 3. Handle an unknown account.
-
+        // 5. Handle an unknown account.
         if (identity == null) {
-
             performDummyPasswordVerification(
                     request.password()
             );
@@ -150,28 +172,18 @@ public class StaffAuthenticationService {
             throw invalidCredentials();
         }
 
-
-        // 4. Retrieve stored password credentials.
-
-        PasswordCredential credential =
-
-                (lockForUpdate
-
-                        ? credentialRepository
-                        .findByIdentityForUpdate(
-                                identity.getId()
-                        )
-
-                        : credentialRepository
-                        .findById(
-                                identity.getId()
-                        )
-
-                ).orElse(null);
-
+        // 6. Retrieve stored password credentials.
+        PasswordCredential credential = (
+                lockForUpdate
+                        ? credentialRepository.findByIdentityForUpdate(
+                        identity.getId()
+                )
+                        : credentialRepository.findById(
+                        identity.getId()
+                )
+        ).orElse(null);
 
         if (credential == null) {
-
             performDummyPasswordVerification(
                     request.password()
             );
@@ -179,53 +191,34 @@ public class StaffAuthenticationService {
             throw invalidCredentials();
         }
 
-
-        // 5. Verify the submitted password.
-
+        // 7. Verify the submitted password.
         boolean passwordMatches = verifyPassword(
-
                 request.password(),
-
                 credential.getPasswordHash()
         );
 
-
         if (!passwordMatches) {
-
             throw invalidCredentials();
         }
 
-
-        // 6. Validate identity type and account status.
-
+        // 8. Validate identity type and account status.
         if (!identity.isStaff()) {
-
             throw invalidCredentials();
         }
 
-
-        IdentityStatus identityStatus =
-                identity.getStatus();
-
+        IdentityStatus identityStatus = identity.getStatus();
 
         if (identityStatus != IdentityStatus.ACTIVE
-
-                && identityStatus
-                != IdentityStatus.PENDING_ACTIVATION) {
+                && identityStatus != IdentityStatus.PENDING_ACTIVATION) {
 
             throw invalidCredentials();
         }
 
-
-        // 7. Check mandatory password-change requirement.
-
+        // 9. Check mandatory password-change requirement.
         boolean mustChangePassword =
                 credential.isMustChangePassword();
 
-
-        if (identityStatus
-                == IdentityStatus.PENDING_ACTIVATION
-
+        if (identityStatus == IdentityStatus.PENDING_ACTIVATION
                 && !mustChangePassword) {
 
             log.warn(
@@ -235,28 +228,16 @@ public class StaffAuthenticationService {
             throw invalidCredentials();
         }
 
-
-        // 8. Determine authentication outcome.
-
+        // 10. Determine authentication outcome.
         StaffAuthenticationStatus authenticationStatus =
-
                 mustChangePassword
+                        ? StaffAuthenticationStatus.PASSWORD_CHANGE_REQUIRED
+                        : StaffAuthenticationStatus.PASSWORD_VERIFIED;
 
-                        ? StaffAuthenticationStatus
-                        .PASSWORD_CHANGE_REQUIRED
-
-                        : StaffAuthenticationStatus
-                        .PASSWORD_VERIFIED;
-
-
-        // 9. Return internal authentication result.
-
+        // 11. Return internal authentication result.
         return new StaffAuthenticationResult(
-
                 identity.getId(),
-
                 authenticationStatus,
-
                 clock.instant()
         );
     }

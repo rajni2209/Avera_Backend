@@ -24,6 +24,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.net.InetAddress;
 
 @Service
 public class StaffPasswordChangeService {
@@ -67,6 +68,8 @@ public class StaffPasswordChangeService {
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public StaffPasswordChangeResult changePassword(
 
+            InetAddress clientAddress,
+
             StaffPasswordChangeRequest request
     ) {
 
@@ -89,6 +92,8 @@ public class StaffPasswordChangeService {
 
         StaffAuthenticationResult authentication =
                 authenticationService.authenticateForPasswordChange(
+
+                        clientAddress,
 
                         new StaffLoginRequest(
 

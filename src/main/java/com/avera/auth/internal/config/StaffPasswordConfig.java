@@ -13,8 +13,9 @@ import java.util.Map;
 
 @Configuration(proxyBeanMethods = false)
 @EnableConfigurationProperties(
-        StaffPasswordProperties.class
-)
+        {StaffPasswordProperties.class,
+        StaffLoginRateLimitProperties.class
+        })
 class StaffPasswordConfig {
 
     private static final String ENCODER_ID =

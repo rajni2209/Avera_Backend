@@ -21,6 +21,10 @@ import com.avera.auth.internal.validation.StaffEmailNormalizer;
 
 import com.avera.common.api.AveraException;
 
+import com.avera.auth.internal.ratelimit.StaffLoginRateLimiter;
+
+import java.net.InetAddress;
+
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -64,9 +68,17 @@ class StaffAuthenticationServiceTest {
 
     private UUID identityId;
 
+    private static final InetAddress CLIENT_ADDRESS =
+            InetAddress.getLoopbackAddress();
+
+    private StaffLoginRateLimiter rateLimiter;
+
+
 
     @BeforeEach
     void setUp() {
+
+        rateLimiter = mock(StaffLoginRateLimiter.class);
 
         identityId = UUID.randomUUID();
 
@@ -108,6 +120,8 @@ class StaffAuthenticationServiceTest {
 
                         generator,
 
+                        rateLimiter,
+
                         Clock.fixed(
                                 NOW,
                                 ZoneOffset.UTC
@@ -125,7 +139,7 @@ class StaffAuthenticationServiceTest {
         );
 
         StaffAuthenticationResult result =
-                authenticationService.authenticate(
+                authenticationService.authenticate(CLIENT_ADDRESS,
 
                         new StaffLoginRequest(
                                 EMAIL,
@@ -166,7 +180,7 @@ class StaffAuthenticationServiceTest {
         );
 
         StaffAuthenticationResult result =
-                authenticationService.authenticate(
+                authenticationService.authenticate(CLIENT_ADDRESS,
 
                         new StaffLoginRequest(
 
@@ -202,7 +216,7 @@ class StaffAuthenticationServiceTest {
         );
 
         StaffAuthenticationResult result =
-                authenticationService.authenticate(
+                authenticationService.authenticate(CLIENT_ADDRESS,
 
                         new StaffLoginRequest(
 
@@ -238,7 +252,7 @@ class StaffAuthenticationServiceTest {
         );
 
         StaffAuthenticationResult result =
-                authenticationService.authenticate(
+                authenticationService.authenticate(CLIENT_ADDRESS,
 
                         new StaffLoginRequest(
                                 EMAIL,
@@ -270,7 +284,7 @@ class StaffAuthenticationServiceTest {
         );
 
         StaffAuthenticationResult result =
-                authenticationService.authenticate(
+                authenticationService.authenticate(CLIENT_ADDRESS,
 
                         new StaffLoginRequest(
                                 EMAIL,
@@ -602,13 +616,103 @@ class StaffAuthenticationServiceTest {
     }
 
 
+    @Test
+    void rejectsLoginWhenIpRateLimitExceeded() {
+
+        doThrow(
+
+                new AveraException(
+                        AveraException.Kind.TOO_MANY_REQUESTS,
+                        "STAFF_LOGIN_RATE_LIMITED",
+                        "Too many authentication attempts."
+                )
+
+        ).when(rateLimiter).checkIp(CLIENT_ADDRESS);
+
+
+        AveraException exception = assertThrows(
+
+                AveraException.class,
+
+                () -> authenticationService.authenticate(
+
+                        CLIENT_ADDRESS,
+
+                        new StaffLoginRequest(
+                                EMAIL,
+                                PASSWORD
+                        )
+                )
+        );
+
+
+        assertEquals(
+                "STAFF_LOGIN_RATE_LIMITED",
+                exception.getCode()
+        );
+
+        verifyNoInteractions(identityRepository);
+
+        verifyNoInteractions(credentialRepository);
+    }
+
+    @Test
+    void rejectsLoginWhenAccountRateLimitExceeded() {
+
+        givenStaff(
+                IdentityStatus.ACTIVE,
+                false
+        );
+
+
+        doThrow(
+
+                new AveraException(
+                        AveraException.Kind.TOO_MANY_REQUESTS,
+                        "STAFF_LOGIN_RATE_LIMITED",
+                        "Too many authentication attempts."
+                )
+
+        ).when(rateLimiter).checkAccount(
+                identityId,
+                EMAIL
+        );
+
+
+        AveraException exception = assertThrows(
+
+                AveraException.class,
+
+                () -> authenticationService.authenticate(
+
+                        CLIENT_ADDRESS,
+
+                        new StaffLoginRequest(
+                                EMAIL,
+                                PASSWORD
+                        )
+                )
+        );
+
+
+        assertEquals(
+                "STAFF_LOGIN_RATE_LIMITED",
+                exception.getCode()
+        );
+
+        verifyNoInteractions(credentialRepository);
+
+        verify(passwordService, never())
+                .matches(any(), anyString());
+    }
+
     private void assertInvalidCredentials(
             StaffLoginRequest request
     ) {
 
         AveraException exception = assertThrows(
                 AveraException.class,
-                () -> authenticationService.authenticate(request)
+                () -> authenticationService.authenticate(CLIENT_ADDRESS,request)
         );
 
         assertEquals(
