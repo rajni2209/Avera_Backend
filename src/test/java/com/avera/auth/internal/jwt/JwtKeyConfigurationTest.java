@@ -5,6 +5,10 @@ import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm;
 import org.springframework.security.oauth2.jwt.*;
+import java.time.Clock;
+
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
 
 import java.security.KeyPair;
 import java.security.interfaces.RSAPublicKey;
@@ -17,11 +21,22 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class JwtKeyConfigurationTest {
 
+    @Configuration(proxyBeanMethods = false)
+    static class TestClockConfig {
+
+        @Bean("otpClock")
+        Clock clock() {
+
+            return Clock.systemUTC();
+        }
+    }
+
     private final ApplicationContextRunner contextRunner =
             new ApplicationContextRunner()
 
                     .withUserConfiguration(
-                            JwtKeyConfig.class
+                            JwtKeyConfig.class,
+                            TestClockConfig.class
                     )
 
                     .withPropertyValues(
@@ -267,5 +282,26 @@ class JwtKeyConfigurationTest {
             assertThat(context)
                     .doesNotHaveBean("jwtSigningKeyPair");
         });
+    }
+
+
+    @Test
+    void configuresJwtDecoderInTestProfile() {
+
+        contextRunner
+
+                .withInitializer(context ->
+                        context.getEnvironment()
+                                .setActiveProfiles("test")
+                )
+
+                .run(context -> {
+
+                    assertThat(context)
+                            .hasSingleBean(JwtEncoder.class);
+
+                    assertThat(context)
+                            .hasSingleBean(JwtDecoder.class);
+                });
     }
 }
