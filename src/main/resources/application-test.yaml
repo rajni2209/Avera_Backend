@@ -30,7 +30,13 @@ avera:
 
     sms:
       mode: DISABLED
+    jwt:
+      issuer: avera-test
+      audience: avera-api-test
+      access-token-validity-seconds: 900
   http-enabled: false
+
+
 
 server:
   forward-headers-strategy: none

@@ -96,3 +96,8 @@ avera:
       account-window-seconds: 900
       max-attempts-per-ip: 60
       ip-window-seconds: 900
+
+    jwt:
+      issuer: "urn:avera:auth"
+      audience: "avera-api"
+      access-token-validity-seconds: 600

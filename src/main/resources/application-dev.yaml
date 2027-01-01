@@ -59,4 +59,7 @@ avera:
     staff-login:
       http-enabled: true
 
+    jwt:
+      issuer: urn:avera:auth:dev
+
 
