@@ -1,5 +1,8 @@
 package com.avera;
 
+import com.avera.auth.api.AccessToken;
+import com.avera.auth.api.CustomerAccessTokenIssuer;
+import com.avera.auth.api.CustomerAuthenticationResult;
 import com.avera.auth.internal.otp.OtpRequestReceipt;
 import com.avera.auth.internal.otp.OtpService;
 
@@ -59,6 +62,22 @@ class CustomerOtpControllerIntegrationTest {
 
     @MockitoBean
     private CustomerLoginService customerLoginService;
+
+    @MockitoBean
+    private CustomerAccessTokenIssuer customerAccessTokenIssuer;
+
+    private static final String TEST_TOKEN = "mock-access-token";
+
+    private CustomerAuthenticationResult authenticationFor(CustomerLoginResult result) {
+        return new CustomerAuthenticationResult(result.identityId(),
+                result.newCustomer(), result.authenticatedAt());
+    }
+
+    private void stubToken(CustomerLoginResult result) {
+        Instant now = Instant.now();
+        when(customerAccessTokenIssuer.issueForCustomer(authenticationFor(result)))
+                .thenReturn(new AccessToken(TEST_TOKEN, now, now.plusSeconds(600), 600));
+    }
 
 
     @Test
@@ -290,6 +309,8 @@ class CustomerOtpControllerIntegrationTest {
 
         )).thenReturn(loginResult);
 
+        stubToken(loginResult);
+
 
         mockMvc.perform(
 
@@ -324,8 +345,10 @@ class CustomerOtpControllerIntegrationTest {
                 .andExpect(jsonPath("$.sessionIssued")
                         .value(false))
 
-                .andExpect(jsonPath("$.accessToken")
-                        .doesNotExist())
+                .andExpect(jsonPath("$.accessToken").value(TEST_TOKEN))
+                .andExpect(jsonPath("$.tokenType").value("Bearer"))
+                .andExpect(jsonPath("$.expiresIn").value(600))
+                .andExpect(header().string("Cache-Control", containsString("no-store")))
 
                 .andExpect(jsonPath("$.refreshToken")
                         .doesNotExist())
@@ -337,6 +360,8 @@ class CustomerOtpControllerIntegrationTest {
                         )
                 );
 
+
+        verify(customerAccessTokenIssuer).issueForCustomer(authenticationFor(loginResult));
 
         verify(customerLoginService).login(
 
@@ -379,6 +404,8 @@ class CustomerOtpControllerIntegrationTest {
 
         )).thenReturn(loginResult);
 
+        stubToken(loginResult);
+
 
         mockMvc.perform(
 
@@ -408,7 +435,15 @@ class CustomerOtpControllerIntegrationTest {
                         .value(true))
 
                 .andExpect(jsonPath("$.sessionIssued")
-                        .value(false));
+                        .value(false))
+                .andExpect(jsonPath("$.status").value("OTP_VERIFIED"))
+                .andExpect(jsonPath("$.accessToken").value(TEST_TOKEN))
+                .andExpect(jsonPath("$.tokenType").value("Bearer"))
+                .andExpect(jsonPath("$.expiresIn").value(600))
+                .andExpect(header().string("Cache-Control", containsString("no-store")))
+                .andExpect(jsonPath("$.refreshToken").doesNotExist());
+
+        verify(customerAccessTokenIssuer).issueForCustomer(authenticationFor(loginResult));
     }
 
 
@@ -461,7 +496,10 @@ class CustomerOtpControllerIntegrationTest {
                 .andExpect(status().isBadRequest())
 
                 .andExpect(jsonPath("$.code")
-                        .value("OTP_INVALID_OR_EXPIRED"));
+                        .value("OTP_INVALID_OR_EXPIRED"))
+                .andExpect(jsonPath("$.accessToken").doesNotExist());
+
+        verifyNoInteractions(customerAccessTokenIssuer);
     }
 
 
@@ -514,7 +552,10 @@ class CustomerOtpControllerIntegrationTest {
                 .andExpect(status().isForbidden())
 
                 .andExpect(jsonPath("$.code")
-                        .value("CUSTOMER_ACCOUNT_UNAVAILABLE"));
+                        .value("CUSTOMER_ACCOUNT_UNAVAILABLE"))
+                .andExpect(jsonPath("$.accessToken").doesNotExist());
+
+        verifyNoInteractions(customerAccessTokenIssuer);
     }
 
 

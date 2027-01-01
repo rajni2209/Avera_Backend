@@ -27,6 +27,11 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
+import tools.jackson.databind.json.JsonMapper;
+import static org.hamcrest.Matchers.containsString;
 
 import java.net.InetAddress;
 import java.time.Duration;
@@ -87,6 +92,9 @@ class CustomerOtpEndToEndIntegrationTest {
 
     @Autowired
     private MockMvc mockMvc;
+
+    @Autowired
+    private JwtDecoder jwtDecoder;
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
@@ -180,8 +188,7 @@ class CustomerOtpEndToEndIntegrationTest {
                 .andExpect(jsonPath("$.sessionIssued")
                         .value(false))
 
-                .andExpect(jsonPath("$.accessToken")
-                        .doesNotExist())
+                .andExpect(jsonPath("$.accessToken").isNotEmpty())
 
                 .andExpect(jsonPath("$.refreshToken")
                         .doesNotExist())
@@ -727,7 +734,7 @@ class CustomerOtpEndToEndIntegrationTest {
 
     ) throws Exception {
 
-        return mockMvc.perform(
+        ResultActions actions = mockMvc.perform(
 
                 post(VERIFY_URL)
 
@@ -752,6 +759,32 @@ class CustomerOtpEndToEndIntegrationTest {
                                 otp
                         ))
         );
+
+        MvcResult result = actions.andReturn();
+        int status = result.getResponse().getStatus();
+        if (status == 200) {
+            actions.andExpect(jsonPath("$.status").value("OTP_VERIFIED"))
+                    .andExpect(jsonPath("$.sessionIssued").value(false))
+                    .andExpect(jsonPath("$.accessToken").isNotEmpty())
+                    .andExpect(jsonPath("$.tokenType").value("Bearer"))
+                    .andExpect(jsonPath("$.expiresIn").value(900))
+                    .andExpect(jsonPath("$.refreshToken").doesNotExist())
+                    .andExpect(header().string("Cache-Control", containsString("no-store")));
+
+            String token = JsonMapper.builder().build()
+                    .readTree(result.getResponse().getContentAsString())
+                    .get("accessToken").asText();
+            Jwt decoded = jwtDecoder.decode(token);
+            assertEquals("CUSTOMER", decoded.getClaimAsString("identity_type"));
+            assertEquals("access", decoded.getClaimAsString("token_use"));
+            assertEquals("avera-test", decoded.getClaimAsString("iss"));
+            assertEquals(List.of("avera-api-test"), decoded.getAudience());
+            assertEquals(findIdentityId().toString(), decoded.getSubject());
+            assertNotNull(decoded.getId());
+        } else if (status >= 400) {
+            actions.andExpect(jsonPath("$.accessToken").doesNotExist());
+        }
+        return actions;
     }
 
 

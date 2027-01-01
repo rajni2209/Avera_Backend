@@ -1,5 +1,6 @@
 package com.avera.auth.internal.jwt;
 
+import com.avera.auth.api.AccessToken;
 import com.avera.auth.api.CustomerAuthenticationResult;
 import com.avera.auth.internal.dto.StaffAuthenticationResult;
 import com.avera.auth.internal.dto.StaffAuthenticationStatus;

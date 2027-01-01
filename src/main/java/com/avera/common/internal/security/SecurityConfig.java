@@ -13,6 +13,12 @@ import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.core.userdetails.UserDetailsService;
 import org.springframework.security.provisioning.InMemoryUserDetailsManager;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.core.convert.converter.Converter;
+import org.springframework.security.authentication.AbstractAuthenticationToken;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
 
 @Configuration(proxyBeanMethods = false)
 @EnableWebSecurity
@@ -24,18 +30,35 @@ public class SecurityConfig {
         this.securityErrorHandler = securityErrorHandler;
     }
 
+
+
+
+
     @Bean
     SecurityFilterChain securityFilterChain(
             HttpSecurity http,
             SecurityErrorHandler handler,
-            Environment environment
+            Environment environment,
+            @Qualifier("jwtDecoder")
+            ObjectProvider<JwtDecoder> jwtDecoderProvider,
+
+            @Qualifier("averaJwtAuthenticationConverter")
+            ObjectProvider<Converter<Jwt, AbstractAuthenticationToken>>
+                    jwtConverterProvider
     )throws Exception{
+
+
 
         System.out.println("Avera Security config loded");
 
         boolean development = environment.acceptsProfiles(
                 Profiles.of("dev & !prod")
         );
+
+        boolean localJwtEnabled =
+                environment.acceptsProfiles(
+                        Profiles.of("(dev | test) & !prod")
+                );
 
         boolean localOtpEndpointsEnabled =
 
@@ -151,6 +174,26 @@ public class SecurityConfig {
                     }
                     authorize.anyRequest().denyAll();
                 });
+        if (localJwtEnabled) {
+
+            http.oauth2ResourceServer(oauth2 -> oauth2
+
+                    .authenticationEntryPoint(securityErrorHandler)
+
+                    .accessDeniedHandler(securityErrorHandler)
+
+                    .jwt(jwt -> jwt
+
+                            .decoder(
+                                    jwtDecoderProvider.getObject()
+                            )
+
+                            .jwtAuthenticationConverter(
+                                    jwtConverterProvider.getObject()
+                            )
+                    )
+            );
+        }
         return http.build();
     }
 

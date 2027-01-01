@@ -42,6 +42,11 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.test.web.servlet.MvcResult;
+
+import static org.hamcrest.Matchers.containsString;
 
 import java.util.UUID;
 import java.net.InetAddress;
@@ -88,6 +93,9 @@ class StaffAccountIntegrationTest {
 
     @Autowired
     private MockMvc mockMvc;
+
+    @Autowired
+    private JwtDecoder jwtDecoder;
 
     private InetAddress clientAddress;
 
@@ -2585,6 +2593,7 @@ class StaffAccountIntegrationTest {
                         )
                 );
 
+
         return mockMvc.perform(
 
                 post("/api/v1/auth/staff/login")
@@ -2601,7 +2610,29 @@ class StaffAccountIntegrationTest {
                         .contentType("application/json")
 
                         .content(json)
-        );
+
+        ).andExpect(result -> {
+
+            int status =
+                    result.getResponse().getStatus();
+
+
+            if (status >= 400) {
+
+                jsonPath("$.accessToken")
+                        .doesNotExist()
+                        .match(result);
+
+                jsonPath("$.refreshToken")
+                        .doesNotExist()
+                        .match(result);
+            }
+
+
+            assertNull(
+                    result.getRequest().getSession(false)
+            );
+        });
     }
 
     @Test
@@ -2610,6 +2641,10 @@ class StaffAccountIntegrationTest {
 
         StaffProvisioningResult provisioning =
                 provisionStaff();
+
+
+        UUID expectedIdentityId =
+                provisioning.account().identityId();
 
 
         // 1. Login using generated temporary password.
@@ -2624,7 +2659,27 @@ class StaffAccountIntegrationTest {
                         .value("PASSWORD_CHANGE_REQUIRED"))
 
                 .andExpect(jsonPath("$.mustChangePassword")
-                        .value(true));
+                        .value(true))
+
+                .andExpect(jsonPath("$.sessionIssued")
+                        .value(false))
+
+                .andExpect(jsonPath("$.accessToken")
+                        .doesNotExist())
+
+                .andExpect(jsonPath("$.tokenType")
+                        .doesNotExist())
+
+                .andExpect(jsonPath("$.expiresIn")
+                        .doesNotExist())
+
+                .andExpect(jsonPath("$.refreshToken")
+                        .doesNotExist())
+
+                .andExpect(header().string(
+                        "Cache-Control",
+                        containsString("no-store")
+                ));
 
 
         // 2. Complete mandatory password change.
@@ -2643,7 +2698,24 @@ class StaffAccountIntegrationTest {
                         .value("PASSWORD_CHANGED"))
 
                 .andExpect(jsonPath("$.accountStatus")
-                        .value("ACTIVE"));
+                        .value("ACTIVE"))
+
+                .andExpect(jsonPath("$.mustChangePassword")
+                        .value(false))
+
+                .andExpect(jsonPath("$.sessionIssued")
+                        .value(false))
+
+                .andExpect(jsonPath("$.accessToken")
+                        .doesNotExist())
+
+                .andExpect(jsonPath("$.refreshToken")
+                        .doesNotExist())
+
+                .andExpect(header().string(
+                        "Cache-Control",
+                        containsString("no-store")
+                ));
 
 
         // 3. Old temporary password must be rejected.
@@ -2655,23 +2727,161 @@ class StaffAccountIntegrationTest {
                 .andExpect(status().isUnauthorized())
 
                 .andExpect(jsonPath("$.code")
-                        .value("INVALID_CREDENTIALS"));
+                        .value("INVALID_CREDENTIALS"))
+
+                .andExpect(jsonPath("$.accessToken")
+                        .doesNotExist());
 
 
         // 4. Login using new permanent password.
 
-        performStaffLogin(PERMANENT_PASSWORD)
+        MvcResult result =
+                performStaffLogin(PERMANENT_PASSWORD)
 
-                .andExpect(status().isOk())
+                        .andExpect(status().isOk())
 
-                .andExpect(jsonPath("$.status")
-                        .value("PASSWORD_VERIFIED"))
+                        .andExpect(jsonPath("$.status")
+                                .value("PASSWORD_VERIFIED"))
 
-                .andExpect(jsonPath("$.mustChangePassword")
-                        .value(false))
+                        .andExpect(jsonPath("$.mustChangePassword")
+                                .value(false))
 
-                .andExpect(jsonPath("$.sessionIssued")
-                        .value(false));
+                        .andExpect(jsonPath("$.sessionIssued")
+                                .value(false))
+
+                        .andExpect(jsonPath("$.accessToken")
+                                .isNotEmpty())
+
+                        .andExpect(jsonPath("$.tokenType")
+                                .value("Bearer"))
+
+                        .andExpect(jsonPath("$.expiresIn")
+                                .value(900))
+
+                        .andExpect(jsonPath("$.refreshToken")
+                                .doesNotExist())
+
+                        .andExpect(jsonPath("$.identityId")
+                                .doesNotExist())
+
+                        .andExpect(header().string(
+                                "Cache-Control",
+                                containsString("no-store")
+                        ))
+
+                        .andExpect(response ->
+                                assertNull(
+                                        response.getRequest()
+                                                .getSession(false)
+                                )
+                        )
+
+                        .andReturn();
+
+
+        // 5. Extract the issued access token.
+
+        JsonMapper mapper =
+                JsonMapper.builder().build();
+
+
+        String responseBody =
+                result.getResponse()
+                        .getContentAsString();
+
+
+        String accessToken =
+                mapper.readTree(responseBody)
+                        .get("accessToken")
+                        .asText();
+
+
+        assertNotNull(accessToken);
+
+        assertFalse(accessToken.isBlank());
+
+
+        // 6. Verify JWT signature and claims.
+
+        Jwt decoded =
+                jwtDecoder.decode(accessToken);
+
+
+        assertEquals(
+
+                expectedIdentityId.toString(),
+
+                decoded.getSubject()
+        );
+
+
+        assertEquals(
+
+                "STAFF",
+
+                decoded.getClaimAsString("identity_type")
+        );
+
+
+        assertEquals(
+
+                "access",
+
+                decoded.getClaimAsString("token_use")
+        );
+
+
+        assertEquals(
+
+                "avera-test",
+
+                decoded.getClaimAsString("iss")
+        );
+
+
+        assertEquals(
+
+                List.of("avera-api-test"),
+
+                decoded.getAudience()
+        );
+
+
+        assertEquals(
+
+                "RS256",
+
+                decoded.getHeaders().get("alg")
+        );
+
+
+        assertNotNull(decoded.getId());
+
+        assertNotNull(decoded.getIssuedAt());
+
+        assertNotNull(decoded.getExpiresAt());
+
+
+        assertEquals(
+
+                900L,
+
+                java.time.Duration.between(
+
+                        decoded.getIssuedAt(),
+
+                        decoded.getExpiresAt()
+
+                ).getSeconds()
+        );
+
+
+        assertEquals(
+
+                decoded.getId(),
+
+                UUID.fromString(decoded.getId()).toString()
+        );
     }
 
     @Test
@@ -2689,7 +2899,10 @@ class StaffAccountIntegrationTest {
                     .andExpect(status().isUnauthorized())
 
                     .andExpect(jsonPath("$.code")
-                            .value("INVALID_CREDENTIALS"));
+                            .value("INVALID_CREDENTIALS"))
+
+                    .andExpect(jsonPath("$.accessToken")
+                            .doesNotExist());
         }
 
 
@@ -2700,7 +2913,10 @@ class StaffAccountIntegrationTest {
                 .andExpect(status().isTooManyRequests())
 
                 .andExpect(jsonPath("$.code")
-                        .value("STAFF_LOGIN_RATE_LIMITED"));
+                        .value("STAFF_LOGIN_RATE_LIMITED"))
+
+                .andExpect(jsonPath("$.accessToken")
+                        .doesNotExist());
 
 
         performStaffPasswordChange(
@@ -2714,7 +2930,10 @@ class StaffAccountIntegrationTest {
                 .andExpect(status().isTooManyRequests())
 
                 .andExpect(jsonPath("$.code")
-                        .value("STAFF_LOGIN_RATE_LIMITED"));
+                        .value("STAFF_LOGIN_RATE_LIMITED"))
+
+                .andExpect(jsonPath("$.accessToken")
+                        .doesNotExist());
 
 
         assertPendingActivation(

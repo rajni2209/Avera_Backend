@@ -1,9 +1,11 @@
 package com.avera.customer.internal.controller;
 
 import com.avera.customer.internal.dto.CustomerLoginResult;
+import com.avera.customer.internal.dto.CustomerOtpVerificationResponse;
 import com.avera.customer.internal.dto.OtpVerifyRequest;
-import com.avera.customer.internal.dto.OtpVerifyResponse;
-
+import com.avera.auth.api.AccessToken;
+import com.avera.auth.api.CustomerAccessTokenIssuer;
+import com.avera.auth.api.CustomerAuthenticationResult;
 import com.avera.customer.internal.service.CustomerLoginService;
 
 import com.avera.common.api.ClientAddressResolver;
@@ -42,13 +44,15 @@ public class CustomerOtpVerificationController {
 
     private final ClientAddressResolver clientAddressResolver;
 
+    private final CustomerAccessTokenIssuer customerAccessTokenIssuer;
+
 
     @PostMapping(
             value = "/verify",
             consumes = MediaType.APPLICATION_JSON_VALUE,
             produces = MediaType.APPLICATION_JSON_VALUE
     )
-    public ResponseEntity<OtpVerifyResponse> verifyOtp(
+    public ResponseEntity<CustomerOtpVerificationResponse> verifyOtp(
 
             @Valid @RequestBody OtpVerifyRequest request,
 
@@ -71,10 +75,48 @@ public class CustomerOtpVerificationController {
                         clientAddress
                 );
 
+        CustomerAuthenticationResult authentication =
+                new CustomerAuthenticationResult(
 
-        return ResponseEntity
-                .ok()
+                        result.identityId(),
+
+                        result.newCustomer(),
+
+                        result.authenticatedAt()
+                );
+
+
+        AccessToken accessToken =
+                customerAccessTokenIssuer.issueForCustomer(
+                        authentication
+                );
+
+
+        CustomerOtpVerificationResponse response =
+                new CustomerOtpVerificationResponse(
+
+                        "OTP_VERIFIED",
+
+                        result.newCustomer(),
+
+                        result.profileCompleted(),
+
+                        false,
+
+                        accessToken.tokenValue(),
+
+                        "Bearer",
+
+                        accessToken.expiresInSeconds()
+                );
+
+
+        return ResponseEntity.ok()
+
                 .cacheControl(CacheControl.noStore())
-                .body(OtpVerifyResponse.from(result));
+
+                .body(response);
+
+
     }
 }

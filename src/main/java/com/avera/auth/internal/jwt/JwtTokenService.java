@@ -1,10 +1,13 @@
 package com.avera.auth.internal.jwt;
 
+import com.avera.auth.api.AccessToken;
 import com.avera.auth.api.CustomerAuthenticationResult;
 import com.avera.auth.api.IdentityType;
 import com.avera.auth.internal.dto.StaffAuthenticationResult;
 import com.avera.auth.internal.dto.StaffAuthenticationStatus;
 import com.avera.common.api.AveraException;
+import com.avera.auth.api.AccessToken;
+import com.avera.auth.api.CustomerAccessTokenIssuer;
 
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.Profile;
@@ -16,6 +19,7 @@ import org.springframework.security.oauth2.jwt.JwtEncoderParameters;
 import org.springframework.security.oauth2.jwt.JwsHeader;
 import org.springframework.stereotype.Service;
 
+
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -25,7 +29,7 @@ import java.util.UUID;
 
 @Service
 @Profile("(dev | test) & !prod")
-public class JwtTokenService {
+public class JwtTokenService implements CustomerAccessTokenIssuer {
 
     private final JwtEncoder jwtEncoder;
 
@@ -52,6 +56,7 @@ public class JwtTokenService {
     }
 
 
+    @Override
     public AccessToken issueForCustomer(
 
             CustomerAuthenticationResult authentication

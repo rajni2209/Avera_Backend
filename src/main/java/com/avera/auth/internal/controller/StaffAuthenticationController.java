@@ -1,11 +1,16 @@
 package com.avera.auth.internal.controller;
 
+import com.avera.auth.api.AccessToken;
+
 import com.avera.auth.internal.dto.StaffAuthenticationResult;
+import com.avera.auth.internal.dto.StaffAuthenticationStatus;
 import com.avera.auth.internal.dto.StaffLoginRequest;
 import com.avera.auth.internal.dto.StaffLoginResponse;
 import com.avera.auth.internal.dto.StaffPasswordChangeRequest;
 import com.avera.auth.internal.dto.StaffPasswordChangeResult;
 import com.avera.auth.internal.dto.StaffPasswordChangeResponse;
+
+import com.avera.auth.internal.jwt.JwtTokenService;
 
 import com.avera.auth.internal.service.StaffAuthenticationService;
 import com.avera.auth.internal.service.StaffPasswordChangeService;
@@ -31,11 +36,8 @@ import java.net.InetAddress;
 @RequiredArgsConstructor
 @Profile("(dev | test) & !prod")
 @ConditionalOnProperty(
-
         prefix = "avera.auth.staff-login",
-
         name = "http-enabled",
-
         havingValue = "true"
 )
 public class StaffAuthenticationController {
@@ -46,13 +48,12 @@ public class StaffAuthenticationController {
 
     private final ClientAddressResolver clientAddressResolver;
 
+    private final JwtTokenService tokenService;
+
 
     @PostMapping(
-
             value = "/login",
-
             consumes = MediaType.APPLICATION_JSON_VALUE,
-
             produces = MediaType.APPLICATION_JSON_VALUE
     )
     public ResponseEntity<StaffLoginResponse> login(
@@ -70,27 +71,38 @@ public class StaffAuthenticationController {
 
         StaffAuthenticationResult result =
                 authenticationService.authenticate(
-
                         clientAddress,
-
                         request
                 );
+
+
+        AccessToken accessToken = null;
+
+
+        if (result.status()
+                == StaffAuthenticationStatus.PASSWORD_VERIFIED) {
+
+            accessToken =
+                    tokenService.issueForStaff(result);
+        }
 
 
         return ResponseEntity.ok()
 
                 .cacheControl(CacheControl.noStore())
 
-                .body(StaffLoginResponse.from(result));
+                .body(
+                        StaffLoginResponse.from(
+                                result,
+                                accessToken
+                        )
+                );
     }
 
 
     @PostMapping(
-
             value = "/password/change",
-
             consumes = MediaType.APPLICATION_JSON_VALUE,
-
             produces = MediaType.APPLICATION_JSON_VALUE
     )
     public ResponseEntity<StaffPasswordChangeResponse> changePassword(
@@ -108,9 +120,7 @@ public class StaffAuthenticationController {
 
         StaffPasswordChangeResult result =
                 passwordChangeService.changePassword(
-
                         clientAddress,
-
                         request
                 );
 
