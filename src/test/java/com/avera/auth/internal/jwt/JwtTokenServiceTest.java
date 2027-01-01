@@ -22,6 +22,8 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.UUID;
+import java.util.List;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -441,6 +443,217 @@ class JwtTokenServiceTest {
                                 now
                         )
                 )
+        );
+    }
+
+    @Test
+    void customerTokenContainsOnlyApprovedClaims() {
+
+        AccessToken token = tokenService.issueForCustomer(
+
+                new CustomerAuthenticationResult(
+
+                        UUID.randomUUID(),
+
+                        false,
+
+                        now
+                )
+        );
+
+        Jwt decoded = decoder.decode(token.tokenValue());
+
+        Set<String> approvedClaims = Set.of(
+
+                "iss",
+                "sub",
+                "aud",
+                "iat",
+                "nbf",
+                "exp",
+                "jti",
+                "identity_type",
+                "token_use"
+        );
+
+        assertEquals(
+                approvedClaims,
+                decoded.getClaims().keySet()
+        );
+    }
+
+
+    @Test
+    void staffTokenContainsOnlyApprovedClaims() {
+
+        AccessToken token = tokenService.issueForStaff(
+
+                new StaffAuthenticationResult(
+
+                        UUID.randomUUID(),
+
+                        StaffAuthenticationStatus.PASSWORD_VERIFIED,
+
+                        now
+                )
+        );
+
+        Jwt decoded = decoder.decode(token.tokenValue());
+
+        Set<String> approvedClaims = Set.of(
+
+                "iss",
+                "sub",
+                "aud",
+                "iat",
+                "nbf",
+                "exp",
+                "jti",
+                "identity_type",
+                "token_use"
+        );
+
+        assertEquals(
+                approvedClaims,
+                decoded.getClaims().keySet()
+        );
+    }
+
+
+    @Test
+    void generatesCanonicalUuidTokenIdentifiers() {
+
+        AccessToken token = tokenService.issueForCustomer(
+
+                new CustomerAuthenticationResult(
+
+                        UUID.randomUUID(),
+
+                        false,
+
+                        now
+                )
+        );
+
+        Jwt decoded = decoder.decode(token.tokenValue());
+
+        String tokenId = decoded.getId();
+
+        assertNotNull(tokenId);
+
+        assertEquals(
+                tokenId,
+                UUID.fromString(tokenId).toString()
+        );
+    }
+
+
+    @Test
+    void customerAndStaffTokensHaveDistinctIdentityTypes() {
+
+        UUID identityId = UUID.randomUUID();
+
+        AccessToken customerToken =
+                tokenService.issueForCustomer(
+
+                        new CustomerAuthenticationResult(
+
+                                identityId,
+
+                                false,
+
+                                now
+                        )
+                );
+
+        AccessToken staffToken =
+                tokenService.issueForStaff(
+
+                        new StaffAuthenticationResult(
+
+                                identityId,
+
+                                StaffAuthenticationStatus.PASSWORD_VERIFIED,
+
+                                now
+                        )
+                );
+
+        Jwt customerJwt =
+                decoder.decode(customerToken.tokenValue());
+
+        Jwt staffJwt =
+                decoder.decode(staffToken.tokenValue());
+
+        assertEquals(
+                "CUSTOMER",
+                customerJwt.getClaimAsString("identity_type")
+        );
+
+        assertEquals(
+                "STAFF",
+                staffJwt.getClaimAsString("identity_type")
+        );
+
+        assertNotEquals(
+                customerJwt.getId(),
+                staffJwt.getId()
+        );
+
+        assertNotEquals(
+                customerToken.tokenValue(),
+                staffToken.tokenValue()
+        );
+    }
+
+
+    @Test
+    void tokenMetadataMatchesSignedJwtClaims() {
+
+        AccessToken token = tokenService.issueForStaff(
+
+                new StaffAuthenticationResult(
+
+                        UUID.randomUUID(),
+
+                        StaffAuthenticationStatus.PASSWORD_VERIFIED,
+
+                        now
+                )
+        );
+
+        Jwt decoded = decoder.decode(token.tokenValue());
+
+        assertEquals(
+                token.issuedAt(),
+                decoded.getIssuedAt()
+        );
+
+        assertEquals(
+                token.expiresAt(),
+                decoded.getExpiresAt()
+        );
+
+        assertEquals(
+                token.issuedAt().plusSeconds(
+                        token.expiresInSeconds()
+                ),
+                token.expiresAt()
+        );
+
+        assertEquals(
+                token.issuedAt(),
+                decoded.getNotBefore()
+        );
+
+        assertEquals(
+                List.of("avera-api"),
+                decoded.getAudience()
+        );
+
+        assertEquals(
+                "urn:avera:auth:test",
+                decoded.getClaimAsString("iss")
         );
     }
 }

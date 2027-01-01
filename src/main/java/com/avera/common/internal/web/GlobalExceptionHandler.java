@@ -145,7 +145,10 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
             Exception ex,
             WebRequest request
     ) {
-        log.error("Unexpected application error", ex);
+        log.error(
+                "Unexpected application error: exceptionType={}",
+                ex.getClass().getSimpleName()
+        );
 
         ProblemDetail problem = createProblem(
                 HttpStatus.INTERNAL_SERVER_ERROR,

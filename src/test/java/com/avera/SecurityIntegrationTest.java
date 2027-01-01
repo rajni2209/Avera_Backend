@@ -13,7 +13,6 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
-import static org.springframework.test.web.servlet.result.MockMvcResultHandlers.print;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 @SpringBootTest
@@ -82,7 +81,6 @@ class SecurityIntegrationTest {
 
         var result = mockMvc
                 .perform(get("/api/v1/customers"))
-                .andDo(print())
                 .andExpect(status().isUnauthorized())
                 .andExpect(header().exists("X-Request-Id"))
                 .andReturn();

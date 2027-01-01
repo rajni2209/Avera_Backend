@@ -212,18 +212,16 @@ class JwtKeyConfigurationTest {
     void enablesJwtKeysInDevelopmentProfile() {
 
         contextRunner
-
                 .withInitializer(context ->
                         context.getEnvironment()
                                 .setActiveProfiles("dev")
                 )
-
                 .run(context -> {
 
                     assertThat(context)
-                            .hasSingleBean(JwtEncoder.class);
-
-                    assertThat(context)
+                            .hasSingleBean(JwtEncoder.class)
+                            .hasSingleBean(JwtDecoder.class)
+                            .hasSingleBean(JwtProperties.class)
                             .hasBean("jwtSigningKeyPair");
                 });
     }
@@ -233,18 +231,17 @@ class JwtKeyConfigurationTest {
     void doesNotGenerateKeysInProduction() {
 
         contextRunner
-
                 .withInitializer(context ->
                         context.getEnvironment()
                                 .setActiveProfiles("prod")
                 )
-
                 .run(context -> {
 
                     assertThat(context)
-                            .doesNotHaveBean(JwtEncoder.class);
-
-                    assertThat(context)
+                            .hasNotFailed()
+                            .doesNotHaveBean(JwtEncoder.class)
+                            .doesNotHaveBean(JwtDecoder.class)
+                            .doesNotHaveBean(JwtProperties.class)
                             .doesNotHaveBean("jwtSigningKeyPair");
                 });
     }
@@ -253,21 +250,38 @@ class JwtKeyConfigurationTest {
     @Test
     void productionProfileOverridesLocalKeyConfiguration() {
 
-        contextRunner
+        List<List<String>> profileCombinations = List.of(
 
-                .withInitializer(context ->
-                        context.getEnvironment()
-                                .setActiveProfiles("test", "prod")
-                )
+                List.of("test", "prod"),
 
-                .run(context -> {
+                List.of("dev", "prod"),
 
-                    assertThat(context)
-                            .doesNotHaveBean(JwtEncoder.class);
+                List.of("dev", "test", "prod"),
 
-                    assertThat(context)
-                            .doesNotHaveBean("jwtSigningKeyPair");
-                });
+                List.of("prod", "dev"),
+
+                List.of("prod", "test")
+        );
+
+        for (List<String> profiles : profileCombinations) {
+
+            contextRunner
+                    .withInitializer(context ->
+                            context.getEnvironment()
+                                    .setActiveProfiles(
+                                            profiles.toArray(String[]::new)
+                                    )
+                    )
+                    .run(context -> {
+
+                        assertThat(context)
+                                .hasNotFailed()
+                                .doesNotHaveBean(JwtEncoder.class)
+                                .doesNotHaveBean(JwtDecoder.class)
+                                .doesNotHaveBean(JwtProperties.class)
+                                .doesNotHaveBean("jwtSigningKeyPair");
+                    });
+        }
     }
 
 
@@ -277,11 +291,103 @@ class JwtKeyConfigurationTest {
         contextRunner.run(context -> {
 
             assertThat(context)
-                    .doesNotHaveBean(JwtEncoder.class);
-
-            assertThat(context)
+                    .hasNotFailed()
+                    .doesNotHaveBean(JwtEncoder.class)
+                    .doesNotHaveBean(JwtDecoder.class)
+                    .doesNotHaveBean(JwtProperties.class)
                     .doesNotHaveBean("jwtSigningKeyPair");
         });
+    }
+
+    @Test
+    void generatesIndependentKeysForSeparateApplicationContexts() {
+
+        contextRunner
+                .withInitializer(context ->
+                        context.getEnvironment()
+                                .setActiveProfiles("test")
+                )
+                .run(firstContext -> {
+
+                    KeyPair firstKeyPair =
+                            firstContext.getBean(
+                                    "jwtSigningKeyPair",
+                                    KeyPair.class
+                            );
+
+                    contextRunner
+                            .withInitializer(context ->
+                                    context.getEnvironment()
+                                            .setActiveProfiles("test")
+                            )
+                            .run(secondContext -> {
+
+                                KeyPair secondKeyPair =
+                                        secondContext.getBean(
+                                                "jwtSigningKeyPair",
+                                                KeyPair.class
+                                        );
+
+                                assertThat(
+                                        firstKeyPair.getPublic()
+                                                .getEncoded()
+                                ).isNotEqualTo(
+                                        secondKeyPair.getPublic()
+                                                .getEncoded()
+                                );
+                            });
+                });
+    }
+
+
+    @Test
+    void rejectsBlankIssuer() {
+
+        contextRunner
+                .withInitializer(context ->
+                        context.getEnvironment()
+                                .setActiveProfiles("test")
+                )
+                .withPropertyValues(
+                        "avera.auth.jwt.issuer="
+                )
+                .run(context ->
+                        assertThat(context).hasFailed()
+                );
+    }
+
+
+    @Test
+    void rejectsBlankAudience() {
+
+        contextRunner
+                .withInitializer(context ->
+                        context.getEnvironment()
+                                .setActiveProfiles("test")
+                )
+                .withPropertyValues(
+                        "avera.auth.jwt.audience="
+                )
+                .run(context ->
+                        assertThat(context).hasFailed()
+                );
+    }
+
+
+    @Test
+    void rejectsAccessTokenValidityBelowMinimum() {
+
+        contextRunner
+                .withInitializer(context ->
+                        context.getEnvironment()
+                                .setActiveProfiles("test")
+                )
+                .withPropertyValues(
+                        "avera.auth.jwt.access-token-validity-seconds=59"
+                )
+                .run(context ->
+                        assertThat(context).hasFailed()
+                );
     }
 
 
