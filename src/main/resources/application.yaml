@@ -101,3 +101,16 @@ avera:
       issuer: "urn:avera:auth"
       audience: "avera-api"
       access-token-validity-seconds: 600
+
+    session:
+      customer:
+        max-active-sessions: 1
+        idle-timeout: 90d
+        absolute-timeout: 180d
+
+      staff:
+        max-active-sessions: 2
+        idle-timeout: 12h
+        absolute-timeout: 7d
+
+      selection-challenge-validity: 5m
