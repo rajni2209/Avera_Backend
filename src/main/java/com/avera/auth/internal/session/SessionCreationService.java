@@ -13,6 +13,10 @@ import com.avera.auth.internal.repository.AuthIdentityRepository;
 import com.avera.auth.internal.repository.AuthSessionRepository;
 import com.avera.auth.internal.repository.PasswordCredentialRepository;
 import com.avera.auth.internal.repository.RefreshTokenRepository;
+import com.avera.auth.internal.entity.SessionSelectionChallenge;
+
+import com.avera.auth.internal.repository
+        .SessionSelectionChallengeRepository;
 
 import com.avera.common.api.AveraException;
 
@@ -46,6 +50,8 @@ public class SessionCreationService {
 
     private final SessionProperties properties;
 
+    private final SessionSelectionChallengeRepository challengeRepository;
+
     private final Clock clock;
 
 
@@ -56,6 +62,7 @@ public class SessionCreationService {
             RefreshTokenRepository refreshTokenRepository,
             SessionTokenService tokenService,
             SessionProperties properties,
+            SessionSelectionChallengeRepository challengeRepository,
             @Qualifier("otpClock") Clock clock
     ) {
 
@@ -65,6 +72,7 @@ public class SessionCreationService {
         this.refreshTokenRepository = refreshTokenRepository;
         this.tokenService = tokenService;
         this.properties = properties;
+        this.challengeRepository = challengeRepository;
         this.clock = clock;
     }
 
@@ -179,8 +187,21 @@ public class SessionCreationService {
                             )
                             .toList();
 
-            return SessionCreationResult.limitReached(views);
+            SessionSelectionRequired challenge =
+                    issueSelectionChallenge(
+                            identityId,
+                            credential.getCredentialVersion(),
+                            normalizedDeviceName,
+                            now
+                    );
+
+            return SessionCreationResult.limitReached(
+                    views,
+                    challenge
+            );
         }
+
+        invalidateActiveSelectionChallenge(identityId, now);
 
         int availableSlot =
                 findAvailableStaffSlot(activeSessions);
@@ -229,7 +250,7 @@ public class SessionCreationService {
     // SESSION LOADING AND EXPIRATION
     // ========================================================
 
-    private List<AuthSession> loadUsableSessions(
+    List<AuthSession> loadUsableSessions(
             UUID identityId,
             Instant now
     ) {
@@ -295,7 +316,7 @@ public class SessionCreationService {
     // SESSION REVOCATION
     // ========================================================
 
-    private void revokeSession(
+    void revokeSession(
             AuthSession session,
             SessionRevocationReason reason,
             Instant now
@@ -348,7 +369,7 @@ public class SessionCreationService {
     // SESSION AND REFRESH TOKEN PERSISTENCE
     // ========================================================
 
-    private CreatedSession createSession(
+    CreatedSession createSession(
             AuthIdentity identity,
             int slot,
             String deviceName,
@@ -405,6 +426,67 @@ public class SessionCreationService {
         );
     }
 
+    private SessionSelectionRequired issueSelectionChallenge(
+            UUID identityId,
+            long credentialVersion,
+            String deviceName,
+            Instant now
+    ) {
+
+        invalidateActiveSelectionChallenge(
+                identityId,
+                now
+        );
+
+        GeneratedSessionToken generated =
+                tokenService.generateSessionSelectionToken();
+
+        Instant expiresAt =
+                now.plus(properties.selectionChallengeValidity())
+                        .truncatedTo(ChronoUnit.MICROS);
+
+        SessionSelectionChallenge challenge =
+                SessionSelectionChallenge.create(
+                        identityId,
+                        generated.tokenHash(),
+                        credentialVersion,
+                        deviceName,
+                        now,
+                        expiresAt
+                );
+
+        challengeRepository.saveAndFlush(challenge);
+
+        return new SessionSelectionRequired(
+                generated.tokenValue(),
+                now,
+                expiresAt
+        );
+    }
+
+
+    private void invalidateActiveSelectionChallenge(
+            UUID identityId,
+            Instant now
+    ) {
+
+        challengeRepository
+                .findActiveByIdentityIdForUpdate(identityId)
+                .ifPresent(challenge -> {
+
+                    if (challenge.isExpiredAt(now)) {
+
+                        challenge.expire(now);
+
+                    } else {
+
+                        challenge.revoke(now);
+                    }
+                });
+
+        // Release the unique active challenge constraint.
+        challengeRepository.flush();
+    }
 
     // ========================================================
     // VALIDATION HELPERS
@@ -435,7 +517,7 @@ public class SessionCreationService {
     }
 
 
-    private Instant currentTime() {
+    Instant currentTime() {
 
         return clock.instant()
                 .truncatedTo(ChronoUnit.MICROS);

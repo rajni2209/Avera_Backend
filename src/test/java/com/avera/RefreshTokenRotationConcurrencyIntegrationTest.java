@@ -171,7 +171,7 @@ class RefreshTokenRotationConcurrencyIntegrationTest {
         );
 
         assertEquals(
-                1L,
+                0L,
                 countTokens(original.sessionId(), "ACTIVE")
         );
 
@@ -181,11 +181,23 @@ class RefreshTokenRotationConcurrencyIntegrationTest {
         );
 
         assertEquals(
-                SessionStatus.ACTIVE,
+                1L,
+                countTokens(original.sessionId(), "REVOKED")
+        );
+
+        AuthSession session =
                 sessionRepository
                         .findById(original.sessionId())
-                        .orElseThrow()
-                        .getStatus()
+                        .orElseThrow();
+
+        assertEquals(
+                SessionStatus.REVOKED,
+                session.getStatus()
+        );
+
+        assertEquals(
+                SessionRevocationReason.REFRESH_TOKEN_REUSE,
+                session.getRevocationReason()
         );
     }
 
@@ -226,7 +238,7 @@ class RefreshTokenRotationConcurrencyIntegrationTest {
         );
 
         assertEquals(
-                1L,
+                0L,
                 countTokens(original.sessionId(), "ACTIVE")
         );
 
@@ -234,8 +246,166 @@ class RefreshTokenRotationConcurrencyIntegrationTest {
                 1L,
                 countTokens(original.sessionId(), "CONSUMED")
         );
+
+        assertEquals(
+                1L,
+                countTokens(original.sessionId(), "REVOKED")
+        );
+
+        AuthSession session =
+                sessionRepository
+                        .findById(original.sessionId())
+                        .orElseThrow();
+
+        assertEquals(
+                SessionStatus.REVOKED,
+                session.getStatus()
+        );
+
+        assertEquals(
+                SessionRevocationReason.REFRESH_TOKEN_REUSE,
+                session.getRevocationReason()
+        );
     }
 
+    @Test
+    void concurrentReplayAndValidRefreshRevokeTokenFamily()
+            throws Exception {
+
+        CreatedSession original = createCustomerSession();
+
+        RefreshSessionResult replacement =
+                rotationService.rotate(
+                        original.refreshToken()
+                );
+
+        List<String> outcomes =
+                executeConcurrently(
+                        () -> attemptRefresh(
+                                original.refreshToken()
+                        ),
+
+                        () -> attemptRefresh(
+                                replacement.refreshToken()
+                        )
+                );
+
+        assertTrue(
+                outcomes.contains("INVALID_REFRESH_TOKEN")
+        );
+
+        AuthSession session =
+                sessionRepository
+                        .findById(original.sessionId())
+                        .orElseThrow();
+
+        assertEquals(
+                SessionStatus.REVOKED,
+                session.getStatus()
+        );
+
+        assertEquals(
+                SessionRevocationReason.REFRESH_TOKEN_REUSE,
+                session.getRevocationReason()
+        );
+
+        assertEquals(
+                0L,
+                countTokens(original.sessionId(), "ACTIVE")
+        );
+
+        assertEquals(
+                1L,
+                countTokens(original.sessionId(), "REVOKED")
+        );
+    }
+
+    @Test
+    void reuseRevocationFailureRollsBackSecurityChanges() {
+
+        CreatedSession original = createCustomerSession();
+
+        RefreshSessionResult replacement =
+                rotationService.rotate(
+                        original.refreshToken()
+                );
+
+        // Simulate a database rejection of session revocation.
+        // The test constraint affects only this session.
+
+        String constraintName =
+                "test_reuse_" + UUID.randomUUID()
+                        .toString()
+                        .replace("-", "");
+
+        jdbcTemplate.execute(
+                """
+                ALTER TABLE auth_sessions
+                ADD CONSTRAINT %s
+                CHECK (
+                    id <> '%s'::uuid
+                    OR status <> 'REVOKED'
+                )
+                """.formatted(
+                        constraintName,
+                        original.sessionId()
+                )
+        );
+
+        try {
+
+            assertThrows(
+                    DataIntegrityViolationException.class,
+                    () -> rotationService.rotate(
+                            original.refreshToken()
+                    )
+            );
+
+        } finally {
+
+            jdbcTemplate.execute(
+                    "ALTER TABLE auth_sessions DROP CONSTRAINT "
+                            + constraintName
+            );
+        }
+
+        assertEquals(
+                SessionStatus.ACTIVE,
+                sessionRepository
+                        .findById(original.sessionId())
+                        .orElseThrow()
+                        .getStatus()
+        );
+
+        assertEquals(
+                RefreshTokenStatus.ACTIVE,
+                findToken(replacement.refreshToken())
+                        .getStatus()
+        );
+
+        assertEquals(
+                RefreshTokenStatus.CONSUMED,
+                findToken(original.refreshToken())
+                        .getStatus()
+        );
+
+        // A subsequent replay must successfully revoke the session.
+
+        assertThrows(
+                AveraException.class,
+                () -> rotationService.rotate(
+                        original.refreshToken()
+                )
+        );
+
+        assertEquals(
+                SessionStatus.REVOKED,
+                sessionRepository
+                        .findById(original.sessionId())
+                        .orElseThrow()
+                        .getStatus()
+        );
+    }
 
     @Test
     void concurrentRefreshForDifferentIdentitiesSucceeds()

@@ -45,7 +45,7 @@ class RefreshTokenRotationIntegrationTest {
     private SessionCreationService creationService;
 
     @Autowired
-    private RefreshTokenRotationService rotationService;
+    private RefreshTokenTransactionService transactionService;
 
     @Autowired
     private SessionTokenService tokenService;
@@ -98,7 +98,7 @@ class RefreshTokenRotationIntegrationTest {
         setTime(NOW.plusSeconds(60));
 
         RefreshSessionResult result =
-                rotationService.rotate(original.refreshToken());
+                rotate(original.refreshToken());
 
         assertEquals(
                 original.sessionId(),
@@ -130,7 +130,7 @@ class RefreshTokenRotationIntegrationTest {
         setTime(NOW.plusSeconds(60));
 
         RefreshSessionResult result =
-                rotationService.rotate(original.refreshToken());
+                rotate(original.refreshToken());
 
         assertEquals(
                 IdentityType.STAFF,
@@ -158,7 +158,7 @@ class RefreshTokenRotationIntegrationTest {
 
         setTime(refreshTime);
 
-        rotationService.rotate(original.refreshToken());
+        rotate(original.refreshToken());
 
         flushAndClear();
 
@@ -185,7 +185,7 @@ class RefreshTokenRotationIntegrationTest {
         setTime(NOW.plusSeconds(60));
 
         RefreshSessionResult result =
-                rotationService.rotate(original.refreshToken());
+                rotate(original.refreshToken());
 
         flushAndClear();
 
@@ -219,7 +219,7 @@ class RefreshTokenRotationIntegrationTest {
         setTime(NOW.plusSeconds(60));
 
         RefreshSessionResult result =
-                rotationService.rotate(original.refreshToken());
+                rotate(original.refreshToken());
 
         flushAndClear();
 
@@ -243,7 +243,7 @@ class RefreshTokenRotationIntegrationTest {
 
         setTime(NOW.plusSeconds(60));
 
-        rotationService.rotate(original.refreshToken());
+        rotate(original.refreshToken());
 
         flushAndClear();
 
@@ -266,7 +266,7 @@ class RefreshTokenRotationIntegrationTest {
 
         setTime(NOW.plusSeconds(60));
 
-        rotationService.rotate(original.refreshToken());
+        rotate(original.refreshToken());
 
         flushAndClear();
 
@@ -297,7 +297,7 @@ class RefreshTokenRotationIntegrationTest {
             setTime(NOW.plusSeconds(i * 60L));
 
             RefreshSessionResult result =
-                    rotationService.rotate(currentToken);
+                    rotate(currentToken);
 
             currentToken = result.refreshToken();
 
@@ -341,7 +341,7 @@ class RefreshTokenRotationIntegrationTest {
         setTime(refreshTime);
 
         RefreshSessionResult result =
-                rotationService.rotate(original.refreshToken());
+                rotate(original.refreshToken());
 
         assertEquals(
                 refreshTime.plus(Duration.ofDays(90)),
@@ -361,7 +361,7 @@ class RefreshTokenRotationIntegrationTest {
         setTime(refreshTime);
 
         RefreshSessionResult result =
-                rotationService.rotate(original.refreshToken());
+                rotate(original.refreshToken());
 
         assertEquals(
                 refreshTime.plus(Duration.ofHours(12)),
@@ -378,7 +378,7 @@ class RefreshTokenRotationIntegrationTest {
         setTime(NOW.plus(Duration.ofDays(30)));
 
         RefreshSessionResult result =
-                rotationService.rotate(original.refreshToken());
+                rotate(original.refreshToken());
 
         assertEquals(
                 original.absoluteExpiresAt(),
@@ -395,12 +395,12 @@ class RefreshTokenRotationIntegrationTest {
         setTime(NOW.plus(Duration.ofDays(80)));
 
         RefreshSessionResult first =
-                rotationService.rotate(original.refreshToken());
+                rotate(original.refreshToken());
 
         setTime(NOW.plus(Duration.ofDays(160)));
 
         RefreshSessionResult second =
-                rotationService.rotate(first.refreshToken());
+                rotate(first.refreshToken());
 
         assertEquals(
                 NOW.plus(Duration.ofDays(180)),
@@ -427,7 +427,7 @@ class RefreshTokenRotationIntegrationTest {
 
             setTime(NOW.plus(Duration.ofHours(hour)));
 
-            result = rotationService.rotate(currentToken);
+            result = rotate(currentToken);
 
             currentToken = result.refreshToken();
         }
@@ -456,7 +456,7 @@ class RefreshTokenRotationIntegrationTest {
 
         setTime(refreshTime);
 
-        rotationService.rotate(original.refreshToken());
+        rotate(original.refreshToken());
 
         flushAndClear();
 
@@ -485,7 +485,7 @@ class RefreshTokenRotationIntegrationTest {
         setTime(NOW.plusSeconds(60));
 
         RefreshSessionResult result =
-                rotationService.rotate(original.refreshToken());
+                rotate(original.refreshToken());
 
         flushAndClear();
 
@@ -548,11 +548,35 @@ class RefreshTokenRotationIntegrationTest {
 
         setTime(NOW.plusSeconds(60));
 
-        rotationService.rotate(original.refreshToken());
+        RefreshSessionResult replacement =
+                rotate(original.refreshToken());
 
         flushAndClear();
 
         assertInvalidRefresh(original.refreshToken());
+
+        flushAndClear();
+
+        AuthSession session =
+                sessionRepository
+                        .findById(original.sessionId())
+                        .orElseThrow();
+
+        assertEquals(
+                SessionStatus.REVOKED,
+                session.getStatus()
+        );
+
+        assertEquals(
+                SessionRevocationReason.REFRESH_TOKEN_REUSE,
+                session.getRevocationReason()
+        );
+
+        assertEquals(
+                RefreshTokenStatus.REVOKED,
+                findToken(replacement.refreshToken())
+                        .getStatus()
+        );
     }
 
 
@@ -654,12 +678,12 @@ class RefreshTokenRotationIntegrationTest {
         setTime(NOW.plus(Duration.ofDays(80)));
 
         RefreshSessionResult first =
-                rotationService.rotate(original.refreshToken());
+                rotate(original.refreshToken());
 
         setTime(NOW.plus(Duration.ofDays(160)));
 
         RefreshSessionResult second =
-                rotationService.rotate(first.refreshToken());
+                rotate(first.refreshToken());
 
         setTime(original.absoluteExpiresAt());
 
@@ -754,7 +778,7 @@ class RefreshTokenRotationIntegrationTest {
 
         setTime(NOW.plusSeconds(60));
 
-        rotationService.rotate(first.refreshToken());
+        rotate(first.refreshToken());
 
         flushAndClear();
 
@@ -860,7 +884,7 @@ class RefreshTokenRotationIntegrationTest {
         AveraException exception =
                 assertThrows(
                         AveraException.class,
-                        () -> rotationService.rotate(rawToken)
+                        () -> rotate(rawToken)
                 );
 
         assertEquals(
@@ -916,6 +940,23 @@ class RefreshTokenRotationIntegrationTest {
         when(clock.millis()).thenReturn(
                 instant.toEpochMilli()
         );
+    }
+
+    private RefreshSessionResult rotate(String rawToken) {
+
+        RefreshRotationOutcome outcome =
+                transactionService.execute(rawToken);
+
+        if (outcome.isReuseDetected()) {
+
+            throw new AveraException(
+                    AveraException.Kind.UNAUTHORIZED,
+                    "INVALID_REFRESH_TOKEN",
+                    "Invalid or expired refresh token."
+            );
+        }
+
+        return outcome.result();
     }
 
 

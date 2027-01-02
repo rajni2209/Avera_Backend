@@ -9,7 +9,9 @@ public record SessionCreationResult(
 
         CreatedSession session,
 
-        List<ActiveSessionView> activeSessions
+        List<ActiveSessionView> activeSessions,
+
+        SessionSelectionRequired selectionChallenge
 
 ) {
 
@@ -25,7 +27,8 @@ public record SessionCreationResult(
             case SESSION_CREATED -> {
 
                 if (session == null
-                        || !activeSessions.isEmpty()) {
+                        || !activeSessions.isEmpty()
+                        || selectionChallenge != null) {
 
                     throw new IllegalArgumentException(
                             "Invalid successful session result."
@@ -36,6 +39,7 @@ public record SessionCreationResult(
             case SESSION_LIMIT_REACHED -> {
 
                 if (session != null
+                        || selectionChallenge == null
                         || activeSessions.size() != 2
                         || activeSessions.get(0).sessionId()
                         .equals(
@@ -56,27 +60,24 @@ public record SessionCreationResult(
     ) {
 
         return new SessionCreationResult(
-
                 SessionCreationStatus.SESSION_CREATED,
-
                 Objects.requireNonNull(session),
-
-                List.of()
+                List.of(),
+                null
         );
     }
 
 
     public static SessionCreationResult limitReached(
-            List<ActiveSessionView> activeSessions
+            List<ActiveSessionView> activeSessions,
+            SessionSelectionRequired selectionChallenge
     ) {
 
         return new SessionCreationResult(
-
                 SessionCreationStatus.SESSION_LIMIT_REACHED,
-
                 null,
-
-                activeSessions
+                activeSessions,
+                Objects.requireNonNull(selectionChallenge)
         );
     }
 
