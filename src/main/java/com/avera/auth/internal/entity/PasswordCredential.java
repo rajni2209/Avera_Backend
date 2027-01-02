@@ -54,6 +54,12 @@ public class PasswordCredential {
     )
     private Instant createdAt;
 
+    @Column(
+            name = "credential_version",
+            nullable = false
+    )
+    private long credentialVersion;
+
 
     public static PasswordCredential createTemporaryCredential(
             UUID identityId,
@@ -69,6 +75,7 @@ public class PasswordCredential {
         credential.mustChangePassword = true;
         credential.passwordChangedAt = now;
         credential.createdAt = now;
+        credential.credentialVersion = 1L;
 
         return credential;
     }
@@ -78,9 +85,13 @@ public class PasswordCredential {
             String encodedPassword,
             Instant now
     ) {
+
+        long nextVersion = Math.incrementExact(credentialVersion);
+
         this.passwordHash = encodedPassword;
         this.passwordChangedAt = now;
         this.mustChangePassword = false;
+        this.credentialVersion = nextVersion;
     }
 
 
@@ -88,8 +99,12 @@ public class PasswordCredential {
             String encodedPassword,
             Instant now
     ) {
+
+        long nextVersion = Math.incrementExact(credentialVersion);
+
         this.passwordHash = encodedPassword;
         this.passwordChangedAt = now;
         this.mustChangePassword = true;
+        this.credentialVersion = nextVersion;
     }
 }
