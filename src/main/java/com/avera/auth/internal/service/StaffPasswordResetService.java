@@ -32,7 +32,9 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import com.avera.auth.internal.session.SessionRevocationService;
 
+import com.avera.auth.internal.entity.SessionRevocationReason;
 @Service
 public class StaffPasswordResetService {
 
@@ -55,6 +57,7 @@ public class StaffPasswordResetService {
     private final StaffPasswordService passwordService;
     private final TemporaryPasswordGenerator temporaryPasswordGenerator;
     private final Clock clock;
+    private final SessionRevocationService sessionRevocationService;
 
 
     public StaffPasswordResetService(
@@ -73,7 +76,7 @@ public class StaffPasswordResetService {
 
             TemporaryPasswordGenerator temporaryPasswordGenerator,
 
-            @Qualifier("otpClock") Clock clock
+            @Qualifier("otpClock") Clock clock, SessionRevocationService sessionRevocationService
     ) {
 
         this.identityRepository = identityRepository;
@@ -84,6 +87,7 @@ public class StaffPasswordResetService {
         this.passwordService = passwordService;
         this.temporaryPasswordGenerator = temporaryPasswordGenerator;
         this.clock = clock;
+        this.sessionRevocationService = sessionRevocationService;
     }
 
 
@@ -236,6 +240,11 @@ public class StaffPasswordResetService {
                 encodedPassword,
 
                 now
+        );
+
+        sessionRevocationService.revokeAllSessions(
+                targetIdentityId,
+                SessionRevocationReason.PASSWORD_RESET
         );
 
 

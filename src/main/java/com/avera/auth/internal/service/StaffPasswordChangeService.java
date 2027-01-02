@@ -25,6 +25,9 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Clock;
 import java.time.Instant;
 import java.net.InetAddress;
+import com.avera.auth.internal.session.SessionRevocationService;
+
+import com.avera.auth.internal.entity.SessionRevocationReason;
 
 @Service
 public class StaffPasswordChangeService {
@@ -39,6 +42,7 @@ public class StaffPasswordChangeService {
 
     private final Clock clock;
 
+    private final SessionRevocationService sessionRevocationService;
 
     public StaffPasswordChangeService(
 
@@ -50,7 +54,7 @@ public class StaffPasswordChangeService {
 
             StaffPasswordService passwordService,
 
-            @Qualifier("otpClock") Clock clock
+            @Qualifier("otpClock") Clock clock, SessionRevocationService sessionRevocationService
     ) {
 
         this.authenticationService = authenticationService;
@@ -62,6 +66,7 @@ public class StaffPasswordChangeService {
         this.passwordService = passwordService;
 
         this.clock = clock;
+        this.sessionRevocationService = sessionRevocationService;
     }
 
 
@@ -192,6 +197,11 @@ public class StaffPasswordChangeService {
                 now
         );
 
+
+        sessionRevocationService.revokeAllSessions(
+                identity.getId(),
+                SessionRevocationReason.PASSWORD_CHANGED
+        );
 
         // 10. Activate newly provisioned staff.
 
