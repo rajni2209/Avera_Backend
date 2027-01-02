@@ -200,13 +200,11 @@ public class SecurityConfig {
                     if (localStaffEndpointsEnabled) {
 
                         authorize.requestMatchers(
-
                                 HttpMethod.POST,
-
                                 "/api/v1/auth/staff/login",
-
-                                "/api/v1/auth/staff/password/change"
-
+                                "/api/v1/auth/staff/password/change",
+                                "/api/v1/auth/staff/session/select",
+                                "/api/v1/auth/staff/session/cancel"
                         ).permitAll();
                     }
 
@@ -301,6 +299,20 @@ public class SecurityConfig {
                                                 )
                                 )
                         );
+                        authorize.requestMatchers(
+                                HttpMethod.POST,
+                                "/api/v1/auth/refresh"
+                        ).permitAll();
+
+                        authorize.requestMatchers(
+                                HttpMethod.POST,
+                                "/api/v1/auth/logout"
+                        ).authenticated();
+
+                        authorize.requestMatchers(
+                                HttpMethod.POST,
+                                "/api/v1/auth/logout-all"
+                        ).hasAuthority("IDENTITY_STAFF");
                     }
 
 

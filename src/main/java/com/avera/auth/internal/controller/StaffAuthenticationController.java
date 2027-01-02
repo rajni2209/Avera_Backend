@@ -1,20 +1,8 @@
 package com.avera.auth.internal.controller;
 
-import com.avera.auth.api.AccessToken;
-
-import com.avera.auth.internal.dto.StaffAuthenticationResult;
-import com.avera.auth.internal.dto.StaffAuthenticationStatus;
-import com.avera.auth.internal.dto.StaffLoginRequest;
-import com.avera.auth.internal.dto.StaffLoginResponse;
-import com.avera.auth.internal.dto.StaffPasswordChangeRequest;
-import com.avera.auth.internal.dto.StaffPasswordChangeResult;
-import com.avera.auth.internal.dto.StaffPasswordChangeResponse;
-
-import com.avera.auth.internal.jwt.JwtTokenService;
-
-import com.avera.auth.internal.service.StaffAuthenticationService;
+import com.avera.auth.internal.dto.*;
+import com.avera.auth.internal.service.StaffSessionLoginService;
 import com.avera.auth.internal.service.StaffPasswordChangeService;
-
 import com.avera.common.api.ClientAddressResolver;
 
 import jakarta.servlet.http.HttpServletRequest;
@@ -29,8 +17,6 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
-import java.net.InetAddress;
-
 @RestController
 @RequestMapping("/api/v1/auth/staff")
 @RequiredArgsConstructor
@@ -42,14 +28,9 @@ import java.net.InetAddress;
 )
 public class StaffAuthenticationController {
 
-    private final StaffAuthenticationService authenticationService;
-
+    private final StaffSessionLoginService loginService;
     private final StaffPasswordChangeService passwordChangeService;
-
     private final ClientAddressResolver clientAddressResolver;
-
-    private final JwtTokenService tokenService;
-
 
     @PostMapping(
             value = "/login",
@@ -57,48 +38,18 @@ public class StaffAuthenticationController {
             produces = MediaType.APPLICATION_JSON_VALUE
     )
     public ResponseEntity<StaffLoginResponse> login(
-
             @Valid @RequestBody StaffLoginRequest request,
-
             HttpServletRequest servletRequest
     ) {
 
-        InetAddress clientAddress =
-                clientAddressResolver.requireLoopback(
-                        servletRequest
-                );
-
-
-        StaffAuthenticationResult result =
-                authenticationService.authenticate(
-                        clientAddress,
-                        request
-                );
-
-
-        AccessToken accessToken = null;
-
-
-        if (result.status()
-                == StaffAuthenticationStatus.PASSWORD_VERIFIED) {
-
-            accessToken =
-                    tokenService.issueForStaff(result);
-        }
-
+        var address = clientAddressResolver.requireLoopback(
+                servletRequest
+        );
 
         return ResponseEntity.ok()
-
                 .cacheControl(CacheControl.noStore())
-
-                .body(
-                        StaffLoginResponse.from(
-                                result,
-                                accessToken
-                        )
-                );
+                .body(loginService.login(address, request));
     }
-
 
     @PostMapping(
             value = "/password/change",
@@ -106,29 +57,24 @@ public class StaffAuthenticationController {
             produces = MediaType.APPLICATION_JSON_VALUE
     )
     public ResponseEntity<StaffPasswordChangeResponse> changePassword(
-
             @Valid @RequestBody StaffPasswordChangeRequest request,
-
             HttpServletRequest servletRequest
     ) {
 
-        InetAddress clientAddress =
-                clientAddressResolver.requireLoopback(
-                        servletRequest
-                );
-
+        var address = clientAddressResolver.requireLoopback(
+                servletRequest
+        );
 
         StaffPasswordChangeResult result =
                 passwordChangeService.changePassword(
-                        clientAddress,
+                        address,
                         request
                 );
 
-
         return ResponseEntity.ok()
-
                 .cacheControl(CacheControl.noStore())
-
-                .body(StaffPasswordChangeResponse.from(result));
+                .body(
+                        StaffPasswordChangeResponse.from(result)
+                );
     }
 }

@@ -3,6 +3,10 @@ package com.avera;
 import com.avera.auth.api.CustomerAuthenticationResult;
 import com.avera.auth.api.AccessToken;
 import com.avera.auth.internal.jwt.JwtTokenService;
+import com.avera.auth.api.IdentityType;
+
+import com.avera.auth.internal.session.CreatedSession;
+import com.avera.auth.internal.session.SessionCreationService;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -45,6 +49,11 @@ class JwtSecurityIntegrationTest {
     private JwtTokenService tokenService;
 
     private UUID customerIdentityId;
+
+    @Autowired
+    private SessionCreationService sessionCreationService;
+
+    private CreatedSession customerSession;
 
 
     @BeforeEach
@@ -94,38 +103,67 @@ class JwtSecurityIntegrationTest {
         );
 
         customerIdentityId = identityId;
+        customerSession =
+                sessionCreationService.createCustomerSession(
+                        customerIdentityId,
+                        "JWT security test device"
+                ).session();
+
+        assertNotNull(customerSession);
     }
 
 
     @AfterEach
     void cleanUp() {
 
-        if (customerIdentityId != null) {
-
-            jdbcTemplate.update("""
-                    DELETE FROM auth_identities
-                    WHERE id = ?
-                      AND identity_type = 'CUSTOMER'
-                    """,
-                    customerIdentityId
-            );
+        if (customerIdentityId == null) {
+            return;
         }
+
+        jdbcTemplate.update("""
+            DELETE FROM auth_refresh_tokens
+            WHERE session_id IN (
+                SELECT id
+                FROM auth_sessions
+                WHERE identity_id = ?
+            )
+            """,
+                customerIdentityId
+        );
+
+        jdbcTemplate.update("""
+            DELETE FROM auth_session_selection_challenges
+            WHERE identity_id = ?
+            """,
+                customerIdentityId
+        );
+
+        jdbcTemplate.update("""
+            DELETE FROM auth_sessions
+            WHERE identity_id = ?
+            """,
+                customerIdentityId
+        );
+
+        jdbcTemplate.update("""
+            DELETE FROM auth_identities
+            WHERE id = ?
+              AND identity_type = 'CUSTOMER'
+            """,
+                customerIdentityId
+        );
     }
 
 
     private AccessToken issueCustomerToken(UUID identityId) {
 
-        CustomerAuthenticationResult authentication =
-                new CustomerAuthenticationResult(
-
-                        identityId,
-
-                        false,
-
-                        Instant.now()
-                );
-
-        return tokenService.issueForCustomer(authentication);
+        return tokenService.issueForSession(
+                identityId,
+                IdentityType.CUSTOMER,
+                customerSession.sessionId(),
+                customerSession.idleExpiresAt(),
+                customerSession.absoluteExpiresAt()
+        );
     }
 
 
@@ -331,4 +369,79 @@ class JwtSecurityIntegrationTest {
 
                 .andExpect(status().isUnauthorized());
     }
+
+
+    @Test
+    void rejectsTokenForNonexistentSession()
+            throws Exception {
+
+        Instant now = Instant.now();
+
+        AccessToken token =
+                tokenService.issueForSession(
+                        customerIdentityId,
+                        IdentityType.CUSTOMER,
+                        UUID.randomUUID(),
+                        now.plusSeconds(3600),
+                        now.plusSeconds(86400)
+                );
+
+        mockMvc.perform(
+                        get(PING_URL)
+                                .header(
+                                        HttpHeaders.AUTHORIZATION,
+                                        "Bearer " + token.tokenValue()
+                                )
+                )
+
+                .andExpect(status().isUnauthorized())
+
+                .andExpect(jsonPath("$.requestId")
+                        .exists());
+    }
+
+
+    @Test
+    void rejectsTokenAfterSessionRevocation()
+            throws Exception {
+
+        String bearerHeader = validBearerHeader();
+
+        mockMvc.perform(
+                        get(PING_URL)
+                                .header(
+                                        HttpHeaders.AUTHORIZATION,
+                                        bearerHeader
+                                )
+                )
+                .andExpect(status().isOk());
+
+        int updated = jdbcTemplate.update("""
+            UPDATE auth_sessions
+            SET status = 'REVOKED',
+                revoked_at = CURRENT_TIMESTAMP,
+                revocation_reason = 'LOGOUT',
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+              AND identity_id = ?
+              AND status = 'ACTIVE'
+            """,
+                customerSession.sessionId(),
+                customerIdentityId
+        );
+
+        assertEquals(1, updated);
+
+        mockMvc.perform(
+                        get(PING_URL)
+                                .header(
+                                        HttpHeaders.AUTHORIZATION,
+                                        bearerHeader
+                                )
+                )
+
+                .andExpect(status().isUnauthorized());
+    }
+
+
 }

@@ -51,6 +51,8 @@ class StaffAuthenticationServiceTest {
     private static final String STORED_HASH =
             "TEST_STORED_HASH";
 
+    private static final long CREDENTIAL_VERSION = 2L;
+
     private static final String DUMMY_HASH =
             "TEST_DUMMY_HASH";
 
@@ -168,6 +170,12 @@ class StaffAuthenticationServiceTest {
                 NOW,
                 result.authenticatedAt()
         );
+        assertEquals(
+
+                CREDENTIAL_VERSION,
+
+                result.credentialVersion()
+        );
     }
 
 
@@ -272,6 +280,12 @@ class StaffAuthenticationServiceTest {
         assertTrue(
                 result.requiresPasswordChange()
         );
+        assertEquals(
+
+                1L,
+
+                result.credentialVersion()
+        );
     }
 
 
@@ -295,6 +309,12 @@ class StaffAuthenticationServiceTest {
 
         assertTrue(
                 result.requiresPasswordChange()
+        );
+        assertEquals(
+
+                CREDENTIAL_VERSION,
+
+                result.credentialVersion()
         );
     }
 
@@ -576,6 +596,14 @@ class StaffAuthenticationServiceTest {
 
         when(credential.isMustChangePassword())
                 .thenReturn(mustChangePassword);
+
+
+        when(credential.getCredentialVersion())
+                .thenReturn(
+                        status == IdentityStatus.PENDING_ACTIVATION
+                                ? 1L
+                                : CREDENTIAL_VERSION
+                );
 
 
         when(identityRepository

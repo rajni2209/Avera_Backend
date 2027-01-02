@@ -8,6 +8,10 @@ import com.avera.auth.internal.dto.StaffAuthenticationStatus;
 
 import com.avera.auth.internal.jwt.JwtTokenService;
 import com.avera.auth.internal.password.StaffPasswordService;
+import com.avera.auth.api.IdentityType;
+
+import com.avera.auth.internal.session.CreatedSession;
+import com.avera.auth.internal.session.SessionCreationService;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -71,6 +75,8 @@ class JwtAuthorizationIntegrationTest {
     @Autowired
     private StaffPasswordService passwordService;
 
+    @Autowired
+    private SessionCreationService sessionCreationService;
 
     private final List<UUID> createdIdentities =
             new ArrayList<>();
@@ -99,41 +105,60 @@ class JwtAuthorizationIntegrationTest {
     void cleanUp() {
 
         if (!testDatabaseConfirmed) {
-
             return;
         }
-
 
         for (UUID identityId : createdIdentities) {
 
             jdbcTemplate.update("""
-                    DELETE FROM auth_identity_roles
+                DELETE FROM auth_refresh_tokens
+                WHERE session_id IN (
+                    SELECT id
+                    FROM auth_sessions
                     WHERE identity_id = ?
-                    """,
+                )
+                """,
                     identityId
             );
 
-
             jdbcTemplate.update("""
-                    DELETE FROM auth_password_credentials
-                    WHERE identity_id = ?
-                    """,
+                DELETE FROM auth_session_selection_challenges
+                WHERE identity_id = ?
+                """,
                     identityId
             );
 
+            jdbcTemplate.update("""
+                DELETE FROM auth_sessions
+                WHERE identity_id = ?
+                """,
+                    identityId
+            );
 
             jdbcTemplate.update("""
-                    DELETE FROM auth_identities
-                    WHERE id = ?
-                    """,
+                DELETE FROM auth_identity_roles
+                WHERE identity_id = ?
+                """,
+                    identityId
+            );
+
+            jdbcTemplate.update("""
+                DELETE FROM auth_password_credentials
+                WHERE identity_id = ?
+                """,
+                    identityId
+            );
+
+            jdbcTemplate.update("""
+                DELETE FROM auth_identities
+                WHERE id = ?
+                """,
                     identityId
             );
         }
 
-
         createdIdentities.clear();
     }
-
 
     // TEST 1: All protected endpoints require authentication.
 
@@ -217,6 +242,8 @@ class JwtAuthorizationIntegrationTest {
                 .andExpect(jsonPath("$.tokenId")
                         .doesNotExist())
 
+                .andExpect(jsonPath("$.sessionId").exists())
+
                 .andExpect(header().string(
                         "Cache-Control",
                         containsString("no-store")
@@ -244,6 +271,8 @@ class JwtAuthorizationIntegrationTest {
 
                 .andExpect(jsonPath("$.identityType")
                         .value("STAFF"))
+
+                .andExpect(jsonPath("$.sessionId").exists())
 
                 .andExpect(jsonPath("$.permissions")
                         .isArray());
@@ -707,14 +736,40 @@ class JwtAuthorizationIntegrationTest {
 
         UUID staffIdentityId = createStaff("ADMIN");
 
+        Long credentialVersion =
+                jdbcTemplate.queryForObject("""
+                    SELECT credential_version
+                    FROM auth_password_credentials
+                    WHERE identity_id = ?
+                    """,
+                        Long.class,
+                        staffIdentityId
+                );
 
-        String incorrectToken =
-                issueCustomerToken(staffIdentityId);
+        assertNotNull(credentialVersion);
 
+        CreatedSession session =
+                sessionCreationService.createStaffSession(
+                        staffIdentityId,
+                        credentialVersion,
+                        "Identity mismatch test"
+                ).session();
 
-        performGet(ME_URL, incorrectToken)
+        assertNotNull(session);
 
-                .andExpect(status().isUnauthorized());
+        AccessToken incorrectToken =
+                tokenService.issueForSession(
+                        staffIdentityId,
+                        IdentityType.CUSTOMER,
+                        session.sessionId(),
+                        session.idleExpiresAt(),
+                        session.absoluteExpiresAt()
+                );
+
+        performGet(
+                ME_URL,
+                incorrectToken.tokenValue()
+        ).andExpect(status().isUnauthorized());
     }
 
 
@@ -807,37 +862,52 @@ class JwtAuthorizationIntegrationTest {
 
     private String issueCustomerToken(UUID identityId) {
 
-        AccessToken token =
-                tokenService.issueForCustomer(
+        CreatedSession session =
+                sessionCreationService.createCustomerSession(
+                        identityId,
+                        "JWT authorization test customer"
+                ).session();
 
-                        new CustomerAuthenticationResult(
-
-                                identityId,
-
-                                false,
-
-                                Instant.now()
-                        )
-                );
-
-        return token.tokenValue();
+        return issueSessionToken(session);
     }
 
 
     private String issueStaffToken(UUID identityId) {
 
+        Long credentialVersion =
+                jdbcTemplate.queryForObject("""
+                    SELECT credential_version
+                    FROM auth_password_credentials
+                    WHERE identity_id = ?
+                    """,
+                        Long.class,
+                        identityId
+                );
+
+        assertNotNull(credentialVersion);
+
+        CreatedSession session =
+                sessionCreationService.createStaffSession(
+                        identityId,
+                        credentialVersion,
+                        "JWT authorization test staff"
+                ).session();
+
+        return issueSessionToken(session);
+    }
+
+
+    private String issueSessionToken(CreatedSession session) {
+
+        assertNotNull(session);
+
         AccessToken token =
-                tokenService.issueForStaff(
-
-                        new StaffAuthenticationResult(
-
-                                identityId,
-
-                                StaffAuthenticationStatus
-                                        .PASSWORD_VERIFIED,
-
-                                Instant.now()
-                        )
+                tokenService.issueForSession(
+                        session.identityId(),
+                        session.identityType(),
+                        session.sessionId(),
+                        session.idleExpiresAt(),
+                        session.absoluteExpiresAt()
                 );
 
         return token.tokenValue();
@@ -1057,5 +1127,124 @@ class JwtAuthorizationIntegrationTest {
 
 
         assertEquals(1, updated);
+    }
+
+
+    @Test
+    void rejectsPreviousCustomerTokenAfterNewLogin()
+            throws Exception {
+
+        UUID identityId = createCustomer(true);
+
+        String firstToken =
+                issueCustomerToken(identityId);
+
+        performGet(ME_URL, firstToken)
+                .andExpect(status().isOk());
+
+        String secondToken =
+                issueCustomerToken(identityId);
+
+        assertNotEquals(firstToken, secondToken);
+
+        performGet(ME_URL, firstToken)
+                .andExpect(status().isUnauthorized());
+
+        performGet(ME_URL, secondToken)
+                .andExpect(status().isOk());
+
+        Long activeSessions =
+                jdbcTemplate.queryForObject("""
+                    SELECT COUNT(*)
+                    FROM auth_sessions
+                    WHERE identity_id = ?
+                      AND status = 'ACTIVE'
+                    """,
+                        Long.class,
+                        identityId
+                );
+
+        assertEquals(1L, activeSessions.longValue());
+    }
+
+    @Test
+    void rejectsJwtUsingAnotherCustomersSession()
+            throws Exception {
+
+        UUID firstIdentityId = createCustomer(true);
+
+        UUID secondIdentityId = createCustomer(true);
+
+        CreatedSession firstSession =
+                sessionCreationService.createCustomerSession(
+                        firstIdentityId,
+                        "First customer device"
+                ).session();
+
+        CreatedSession secondSession =
+                sessionCreationService.createCustomerSession(
+                        secondIdentityId,
+                        "Second customer device"
+                ).session();
+
+        assertNotNull(firstSession);
+        assertNotNull(secondSession);
+
+        performGet(
+                ME_URL,
+                issueSessionToken(firstSession)
+        ).andExpect(status().isOk());
+
+        performGet(
+                ME_URL,
+                issueSessionToken(secondSession)
+        ).andExpect(status().isOk());
+
+        AccessToken mismatchedToken =
+                tokenService.issueForSession(
+                        firstIdentityId,
+                        IdentityType.CUSTOMER,
+                        secondSession.sessionId(),
+                        secondSession.idleExpiresAt(),
+                        secondSession.absoluteExpiresAt()
+                );
+
+        performGet(
+                ME_URL,
+                mismatchedToken.tokenValue()
+        ).andExpect(status().isUnauthorized());
+    }
+
+
+    @Test
+    void permitsTwoIndependentStaffSessions()
+            throws Exception {
+
+        UUID identityId = createStaff("ADMIN");
+
+        String firstToken = issueStaffToken(identityId);
+
+        String secondToken = issueStaffToken(identityId);
+
+        assertNotEquals(firstToken, secondToken);
+
+        performGet(STAFF_URL, firstToken)
+                .andExpect(status().isOk());
+
+        performGet(STAFF_URL, secondToken)
+                .andExpect(status().isOk());
+
+        Long activeSessions =
+                jdbcTemplate.queryForObject("""
+                    SELECT COUNT(*)
+                    FROM auth_sessions
+                    WHERE identity_id = ?
+                      AND status = 'ACTIVE'
+                    """,
+                        Long.class,
+                        identityId
+                );
+
+        assertEquals(2L, activeSessions.longValue());
     }
 }

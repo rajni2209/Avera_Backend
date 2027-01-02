@@ -28,6 +28,9 @@ class JwtDecoderTest {
     private static final UUID IDENTITY_ID =
             UUID.randomUUID();
 
+    private static final UUID SESSION_ID =
+            UUID.randomUUID();
+
     private static final String ISSUER =
             "urn:avera:auth:test";
 
@@ -89,6 +92,11 @@ class JwtDecoderTest {
                 .expiresAt(NOW.plusSeconds(600))
 
                 .id(UUID.randomUUID().toString())
+
+                .claim(
+                        JwtClaimNames.SESSION_ID,
+                        SESSION_ID.toString()
+                )
 
                 .claim(
                         JwtClaimNames.IDENTITY_TYPE,
@@ -170,6 +178,14 @@ class JwtDecoderTest {
         assertEquals(
                 NOW.plusSeconds(600),
                 decoded.getExpiresAt()
+        );
+        assertEquals(
+
+                SESSION_ID.toString(),
+
+                decoded.getClaimAsString(
+                        JwtClaimNames.SESSION_ID
+                )
         );
     }
 

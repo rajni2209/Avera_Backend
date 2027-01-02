@@ -9,6 +9,15 @@ import com.avera.auth.internal.service.StaffAuthenticationService;
 import com.avera.auth.internal.service.StaffPasswordChangeService;
 
 import com.avera.common.api.AveraException;
+import com.avera.auth.api.IdentityType;
+
+import com.avera.auth.internal.session.CreatedSession;
+import com.avera.auth.internal.session.SessionCreationResult;
+import com.avera.auth.internal.session.SessionCreationService;
+import com.avera.auth.internal.session.ActiveSessionView;
+import com.avera.auth.internal.session.SessionSelectionRequired;
+
+import java.util.List;
 
 import org.junit.jupiter.api.Test;
 
@@ -54,6 +63,21 @@ class StaffAuthenticationControllerIntegrationTest {
     private static final String ACCESS_TOKEN =
             "mock-staff-access-token";
 
+    private static final UUID SESSION_ID =
+            UUID.randomUUID();
+
+    private static final long CREDENTIAL_VERSION =
+            2L;
+
+    private static final String REFRESH_TOKEN =
+            "avrt_" + "b".repeat(43);
+
+    private static final Instant IDLE_EXPIRES_AT =
+            NOW.plusSeconds(43200);
+
+    private static final Instant ABSOLUTE_EXPIRES_AT =
+            NOW.plusSeconds(604800);
+
     private static final String LOGIN_JSON = """
             {
                 "identifier": "manager@example.test",
@@ -82,6 +106,9 @@ class StaffAuthenticationControllerIntegrationTest {
     @MockitoBean
     private JwtTokenService tokenService;
 
+    @MockitoBean
+    private SessionCreationService sessionCreationService;
+
 
     // TEST 1: Permanent password login.
 
@@ -92,25 +119,39 @@ class StaffAuthenticationControllerIntegrationTest {
                 StaffAuthenticationStatus.PASSWORD_VERIFIED
         );
 
-
-        when(tokenService.issueForStaff(
-
-                any(StaffAuthenticationResult.class)
-
-        )).thenReturn(
-
-                new AccessToken(
-
-                        ACCESS_TOKEN,
-
+        CreatedSession createdSession =
+                new CreatedSession(
+                        SESSION_ID,
+                        IDENTITY_ID,
+                        IdentityType.STAFF,
+                        REFRESH_TOKEN,
                         NOW,
+                        IDLE_EXPIRES_AT,
+                        ABSOLUTE_EXPIRES_AT
+                );
 
+        when(sessionCreationService.createStaffSession(
+                eq(IDENTITY_ID),
+                eq(CREDENTIAL_VERSION),
+                isNull()
+        )).thenReturn(
+                SessionCreationResult.created(createdSession)
+        );
+
+        when(tokenService.issueForSession(
+                IDENTITY_ID,
+                IdentityType.STAFF,
+                SESSION_ID,
+                IDLE_EXPIRES_AT,
+                ABSOLUTE_EXPIRES_AT
+        )).thenReturn(
+                new AccessToken(
+                        ACCESS_TOKEN,
+                        NOW,
                         NOW.plusSeconds(900),
-
                         900
                 )
         );
-
 
         login()
 
@@ -123,7 +164,10 @@ class StaffAuthenticationControllerIntegrationTest {
                         .value(false))
 
                 .andExpect(jsonPath("$.sessionIssued")
-                        .value(false))
+                        .value(true))
+
+                .andExpect(jsonPath("$.sessionId")
+                        .value(SESSION_ID.toString()))
 
                 .andExpect(jsonPath("$.identityId")
                         .doesNotExist())
@@ -131,13 +175,16 @@ class StaffAuthenticationControllerIntegrationTest {
                 .andExpect(jsonPath("$.accessToken")
                         .value(ACCESS_TOKEN))
 
+                .andExpect(jsonPath("$.refreshToken")
+                        .value(REFRESH_TOKEN))
+
                 .andExpect(jsonPath("$.tokenType")
                         .value("Bearer"))
 
                 .andExpect(jsonPath("$.expiresIn")
                         .value(900))
 
-                .andExpect(jsonPath("$.refreshToken")
+                .andExpect(jsonPath("$.sessionManagementToken")
                         .doesNotExist())
 
                 .andExpect(header().string(
@@ -152,29 +199,30 @@ class StaffAuthenticationControllerIntegrationTest {
                         )
                 );
 
+        verify(authenticationService)
+                .authenticateForSession(
+                        eq(InetAddress.getByName("127.0.0.1")),
+                        eq(new StaffLoginRequest(
+                                "manager@example.test",
+                                "River@82"
+                        ))
+                );
 
-        verify(authenticationService).authenticate(
-
-                eq(InetAddress.getByName("127.0.0.1")),
-
-                eq(new StaffLoginRequest(
-                        "manager@example.test",
-                        "River@82"
-                ))
-        );
-
-
-        verify(tokenService).issueForStaff(
-
-                new StaffAuthenticationResult(
-
+        verify(sessionCreationService)
+                .createStaffSession(
                         IDENTITY_ID,
+                        CREDENTIAL_VERSION,
+                        null
+                );
 
-                        StaffAuthenticationStatus.PASSWORD_VERIFIED,
-
-                        NOW
-                )
-        );
+        verify(tokenService)
+                .issueForSession(
+                        IDENTITY_ID,
+                        IdentityType.STAFF,
+                        SESSION_ID,
+                        IDLE_EXPIRES_AT,
+                        ABSOLUTE_EXPIRES_AT
+                );
     }
 
 
@@ -186,7 +234,6 @@ class StaffAuthenticationControllerIntegrationTest {
         mockLogin(
                 StaffAuthenticationStatus.PASSWORD_CHANGE_REQUIRED
         );
-
 
         login()
 
@@ -201,7 +248,13 @@ class StaffAuthenticationControllerIntegrationTest {
                 .andExpect(jsonPath("$.sessionIssued")
                         .value(false))
 
+                .andExpect(jsonPath("$.sessionId")
+                        .doesNotExist())
+
                 .andExpect(jsonPath("$.accessToken")
+                        .doesNotExist())
+
+                .andExpect(jsonPath("$.refreshToken")
                         .doesNotExist())
 
                 .andExpect(jsonPath("$.tokenType")
@@ -210,7 +263,7 @@ class StaffAuthenticationControllerIntegrationTest {
                 .andExpect(jsonPath("$.expiresIn")
                         .doesNotExist())
 
-                .andExpect(jsonPath("$.refreshToken")
+                .andExpect(jsonPath("$.sessionManagementToken")
                         .doesNotExist())
 
                 .andExpect(header().string(
@@ -218,8 +271,10 @@ class StaffAuthenticationControllerIntegrationTest {
                         containsString("no-store")
                 ));
 
-
-        verifyNoInteractions(tokenService);
+        verifyNoInteractions(
+                sessionCreationService,
+                tokenService
+        );
     }
 
 
@@ -658,41 +713,29 @@ class StaffAuthenticationControllerIntegrationTest {
             StaffAuthenticationStatus status
     ) {
 
-        when(authenticationService.authenticate(
-
+        when(authenticationService.authenticateForSession(
                 any(InetAddress.class),
-
                 any(StaffLoginRequest.class)
-
         )).thenReturn(
-
                 new StaffAuthenticationResult(
-
                         IDENTITY_ID,
-
                         status,
-
-                        NOW
+                        NOW,
+                        CREDENTIAL_VERSION
                 )
         );
     }
 
 
     private void mockLoginFailure(
-
             AveraException.Kind kind,
-
             String code
     ) {
 
-        when(authenticationService.authenticate(
-
+        when(authenticationService.authenticateForSession(
                 any(InetAddress.class),
-
                 any(StaffLoginRequest.class)
-
         )).thenThrow(
-
                 new AveraException(
                         kind,
                         code,
@@ -739,5 +782,127 @@ class StaffAuthenticationControllerIntegrationTest {
 
                         .content(CHANGE_JSON)
         );
+    }
+
+
+    @Test
+    void requiresSessionSelectionForThirdDevice()
+            throws Exception {
+
+        mockLogin(
+                StaffAuthenticationStatus.PASSWORD_VERIFIED
+        );
+
+        UUID firstSessionId = UUID.randomUUID();
+        UUID secondSessionId = UUID.randomUUID();
+
+        String selectionToken =
+                "avst_" + "c".repeat(43);
+
+        ActiveSessionView firstSession =
+                new ActiveSessionView(
+                        firstSessionId,
+                        "Office Laptop",
+                        NOW.minusSeconds(600),
+                        NOW,
+                        IDLE_EXPIRES_AT,
+                        ABSOLUTE_EXPIRES_AT
+                );
+
+        ActiveSessionView secondSession =
+                new ActiveSessionView(
+                        secondSessionId,
+                        "Mobile Phone",
+                        NOW.minusSeconds(300),
+                        NOW,
+                        IDLE_EXPIRES_AT,
+                        ABSOLUTE_EXPIRES_AT
+                );
+
+        SessionSelectionRequired selectionChallenge =
+                new SessionSelectionRequired(
+                        selectionToken,
+                        NOW,
+                        NOW.plusSeconds(300)
+                );
+
+        when(sessionCreationService.createStaffSession(
+                eq(IDENTITY_ID),
+                eq(CREDENTIAL_VERSION),
+                isNull()
+        )).thenReturn(
+                SessionCreationResult.limitReached(
+                        List.of(
+                                firstSession,
+                                secondSession
+                        ),
+                        selectionChallenge
+                )
+        );
+
+        login()
+
+                .andExpect(status().isOk())
+
+                .andExpect(jsonPath("$.status")
+                        .value("SESSION_LIMIT_REACHED"))
+
+                .andExpect(jsonPath("$.mustChangePassword")
+                        .value(false))
+
+                .andExpect(jsonPath("$.sessionIssued")
+                        .value(false))
+
+                .andExpect(jsonPath("$.sessionId")
+                        .doesNotExist())
+
+                .andExpect(jsonPath("$.accessToken")
+                        .doesNotExist())
+
+                .andExpect(jsonPath("$.refreshToken")
+                        .doesNotExist())
+
+                .andExpect(jsonPath("$.sessionManagementToken")
+                        .value(selectionToken))
+
+                .andExpect(jsonPath("$.maximumSessions")
+                        .value(2))
+
+                .andExpect(jsonPath("$.activeSessionCount")
+                        .value(2))
+
+                .andExpect(jsonPath("$.activeSessions.length()")
+                        .value(2))
+
+                .andExpect(jsonPath("$.activeSessions[0].sessionId")
+                        .value(firstSessionId.toString()))
+
+                .andExpect(jsonPath("$.activeSessions[1].sessionId")
+                        .value(secondSessionId.toString()))
+
+                .andExpect(jsonPath("$.expiresIn")
+                        .value(300))
+
+                .andExpect(header().string(
+                        "Cache-Control",
+                        containsString("no-store")
+                ));
+
+        // Session creation service must be called exactly once
+        // to evaluate the staff session limit.
+
+        verify(sessionCreationService, times(1))
+                .createStaffSession(
+                        eq(IDENTITY_ID),
+                        eq(CREDENTIAL_VERSION),
+                        isNull()
+                );
+
+        // No access token must be issued until
+        // the staff member completes session selection.
+
+        verifyNoInteractions(tokenService);
+
+        verifyNoMoreInteractions(sessionCreationService);
     }
 }

@@ -1,18 +1,16 @@
 package com.avera.auth.internal.jwt;
 
-import com.avera.auth.api.AuthAuthorities;
-import com.avera.auth.api.AuthorizationQuery;
-import com.avera.auth.api.AveraPrincipal;
-import com.avera.auth.api.IdentityStatus;
-import com.avera.auth.api.IdentityType;
+import com.avera.auth.api.*;
 
 import com.avera.auth.internal.entity.AuthIdentity;
+import com.avera.auth.internal.entity.AuthSession;
 import com.avera.auth.internal.entity.PasswordCredential;
+
 import com.avera.auth.internal.repository.AuthIdentityRepository;
+import com.avera.auth.internal.repository.AuthSessionRepository;
 import com.avera.auth.internal.repository.PasswordCredentialRepository;
 
-import lombok.RequiredArgsConstructor;
-
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.Profile;
 import org.springframework.core.convert.converter.Converter;
 import org.springframework.security.authentication.AbstractAuthenticationToken;
@@ -25,22 +23,35 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Clock;
 import java.util.LinkedHashSet;
 import java.util.Set;
 import java.util.UUID;
 
 @Service
-@RequiredArgsConstructor
 @Profile("(dev | test) & !prod")
 public class AveraJwtAuthenticationConverter
         implements Converter<Jwt, AbstractAuthenticationToken> {
 
     private final AuthIdentityRepository identityRepository;
-
     private final PasswordCredentialRepository credentialRepository;
-
+    private final AuthSessionRepository sessionRepository;
     private final AuthorizationQuery authorizationQuery;
+    private final Clock clock;
 
+    public AveraJwtAuthenticationConverter(
+            AuthIdentityRepository identityRepository,
+            PasswordCredentialRepository credentialRepository,
+            AuthSessionRepository sessionRepository,
+            AuthorizationQuery authorizationQuery,
+            @Qualifier("otpClock") Clock clock
+    ) {
+        this.identityRepository = identityRepository;
+        this.credentialRepository = credentialRepository;
+        this.sessionRepository = sessionRepository;
+        this.authorizationQuery = authorizationQuery;
+        this.clock = clock;
+    }
 
     @Override
     @Transactional(
@@ -49,71 +60,56 @@ public class AveraJwtAuthenticationConverter
     )
     public AbstractAuthenticationToken convert(Jwt jwt) {
 
-        // 1. Extract verified identity information.
-
         UUID identityId = parseUuid(jwt.getSubject());
-
         UUID tokenId = parseUuid(jwt.getId());
 
+        UUID sessionId = parseUuid(
+                jwt.getClaims().get("sid")
+        );
+
         IdentityType identityType = resolveIdentityType(jwt);
-
-
-        // 2. Retrieve the current identity.
 
         AuthIdentity identity = identityRepository
                 .findById(identityId)
                 .orElseThrow(this::invalidToken);
 
-
-        // 3. Ensure the token belongs to the correct identity type.
-
-        if (identity.getIdentityType() != identityType) {
+        if (!identity.isActive()
+                || identity.getIdentityType() != identityType) {
 
             throw invalidToken();
         }
-
-
-        // 4. Only active accounts can authenticate.
-
-        if (identity.getStatus() != IdentityStatus.ACTIVE) {
-
-            throw invalidToken();
-        }
-
-
-        // 5. Apply staff-specific authentication restrictions.
 
         if (identityType == IdentityType.STAFF) {
-
             validateStaffCredentials(identityId);
         }
 
+        AuthSession session = sessionRepository
+                .findByIdAndIdentityId(sessionId, identityId)
+                .orElseThrow(this::invalidToken);
 
-        // 6. Retrieve current permissions from PostgreSQL.
+        if (session.getIdentityType() != identityType
+                || !session.isUsableAt(clock.instant())) {
+
+            throw invalidToken();
+        }
 
         Set<String> permissions =
-                authorizationQuery.findBasePermissions(identityId);
-
-
-        // 7. Construct granted authorities.
+                authorizationQuery.findBasePermissions(
+                        identityId
+                );
 
         Set<GrantedAuthority> authorities =
                 new LinkedHashSet<>();
 
-        String identityAuthority =
-                identityType == IdentityType.CUSTOMER
-
-                        ? AuthAuthorities.CUSTOMER
-
-                        : AuthAuthorities.STAFF;
-
         authorities.add(
-                new SimpleGrantedAuthority(identityAuthority)
+                new SimpleGrantedAuthority(
+                        identityType == IdentityType.CUSTOMER
+                                ? AuthAuthorities.CUSTOMER
+                                : AuthAuthorities.STAFF
+                )
         );
 
-
         for (String permission : permissions) {
-
             authorities.add(
                     new SimpleGrantedAuthority(
                             AuthAuthorities.permission(permission)
@@ -121,36 +117,24 @@ public class AveraJwtAuthenticationConverter
             );
         }
 
-
-        // Preserve Spring Security's bearer authentication factor.
-
         authorities.add(
                 FactorGrantedAuthority.fromAuthority(
                         FactorGrantedAuthority.BEARER_AUTHORITY
                 )
         );
 
-
-        // 8. Create authenticated principal.
-
         AveraPrincipal principal = new AveraPrincipal(
-
                 identityId,
-
                 identityType,
-
-                tokenId
+                tokenId,
+                sessionId
         );
-
-
-        // 9. Return trusted authentication object.
 
         return new AveraAuthenticationToken(
                 principal,
                 authorities
         );
     }
-
 
     private void validateStaffCredentials(UUID identityId) {
 
@@ -159,55 +143,47 @@ public class AveraJwtAuthenticationConverter
                         .orElseThrow(this::invalidToken);
 
         if (credential.isMustChangePassword()) {
-
             throw invalidToken();
         }
     }
 
-
     private IdentityType resolveIdentityType(Jwt jwt) {
 
-        Object identityType = jwt.getClaims()
+        Object type = jwt.getClaims()
                 .get(JwtClaimNames.IDENTITY_TYPE);
 
-        if (IdentityType.CUSTOMER.name().equals(identityType)) {
-
+        if (IdentityType.CUSTOMER.name().equals(type)) {
             return IdentityType.CUSTOMER;
         }
 
-        if (IdentityType.STAFF.name().equals(identityType)) {
-
+        if (IdentityType.STAFF.name().equals(type)) {
             return IdentityType.STAFF;
         }
 
         throw invalidToken();
     }
 
+    private UUID parseUuid(Object value) {
 
-    private UUID parseUuid(String value) {
-
-        if (value == null || value.length() != 36) {
+        if (!(value instanceof String text)
+                || text.length() != 36) {
 
             throw invalidToken();
         }
 
         try {
+            UUID uuid = UUID.fromString(text);
 
-            UUID uuid = UUID.fromString(value);
-
-            if (!uuid.toString().equals(value)) {
-
+            if (!uuid.toString().equals(text)) {
                 throw invalidToken();
             }
 
             return uuid;
 
         } catch (IllegalArgumentException exception) {
-
             throw invalidToken();
         }
     }
-
 
     private InvalidBearerTokenException invalidToken() {
 

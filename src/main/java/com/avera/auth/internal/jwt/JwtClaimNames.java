@@ -11,6 +11,9 @@ public final class JwtClaimNames {
     public static final String ACCESS_TOKEN =
             "access";
 
+    public static final String SESSION_ID =
+            "sid";
+
     private JwtClaimNames() {
     }
 }

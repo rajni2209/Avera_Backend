@@ -117,6 +117,19 @@ public class StaffAuthenticationService {
         );
     }
 
+    @Transactional(propagation = Propagation.MANDATORY)
+    public StaffAuthenticationResult authenticateForSession(
+            InetAddress clientAddress,
+            StaffLoginRequest request
+    ) {
+
+        return authenticateInternal(
+                clientAddress,
+                request,
+                true
+        );
+    }
+
 
     @Transactional(propagation = Propagation.MANDATORY)
     public StaffAuthenticationResult authenticateForPasswordChange(
@@ -238,7 +251,8 @@ public class StaffAuthenticationService {
         return new StaffAuthenticationResult(
                 identity.getId(),
                 authenticationStatus,
-                clock.instant()
+                clock.instant(),
+                credential.getCredentialVersion()
         );
     }
 

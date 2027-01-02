@@ -2,7 +2,8 @@ package com.avera.auth.api;
 
 public interface CustomerAccessTokenIssuer {
 
-    AccessToken issueForCustomer(
-            CustomerAuthenticationResult authentication
+    SessionTokens issueForCustomer(
+            CustomerAuthenticationResult authentication,
+            String deviceName
     );
 }

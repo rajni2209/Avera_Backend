@@ -9,13 +9,15 @@ public record OtpVerifyRequest(
         UUID challengeId,
 
         @Size(max = 64)
-        String otp
+        String otp,
+
+        @Size(max = 150)
+        String deviceName
 
 ) {
 
     @Override
     public String toString() {
-
         return "OtpVerifyRequest[sensitiveData=REDACTED]";
     }
 }

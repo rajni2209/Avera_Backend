@@ -186,12 +186,28 @@ class CustomerOtpEndToEndIntegrationTest {
                         .value(false))
 
                 .andExpect(jsonPath("$.sessionIssued")
-                        .value(false))
+                        .value(true))
 
-                .andExpect(jsonPath("$.accessToken").isNotEmpty())
+                .andExpect(jsonPath("$.sessionId")
+                        .isNotEmpty())
+
+                .andExpect(jsonPath("$.accessToken")
+                        .isNotEmpty())
 
                 .andExpect(jsonPath("$.refreshToken")
-                        .doesNotExist())
+                        .isNotEmpty())
+
+                .andExpect(jsonPath("$.tokenType")
+                        .value("Bearer"))
+
+                .andExpect(jsonPath("$.expiresIn")
+                        .value(900))
+
+                .andExpect(jsonPath("$.idleExpiresAt")
+                        .isNotEmpty())
+
+                .andExpect(jsonPath("$.absoluteExpiresAt")
+                        .isNotEmpty())
 
                 .andExpect(result ->
                         assertNull(
@@ -201,6 +217,19 @@ class CustomerOtpEndToEndIntegrationTest {
                 );
 
         assertAccountCounts(1, 1, 1);
+
+        Integer activeSessions =
+                jdbcTemplate.queryForObject("""
+                    SELECT COUNT(*)
+                    FROM auth_sessions
+                    WHERE identity_id = ?
+                      AND status = 'ACTIVE'
+                    """,
+                        Integer.class,
+                        findIdentityId()
+                );
+
+        assertEquals(1, activeSessions);
     }
 
 
@@ -750,40 +779,175 @@ class CustomerOtpEndToEndIntegrationTest {
                         )
 
                         .content("""
-                                {
-                                    "challengeId": "%s",
-                                    "otp": "%s"
-                                }
-                                """.formatted(
+                            {
+                                "challengeId": "%s",
+                                "otp": "%s"
+                            }
+                            """.formatted(
                                 challengeId,
                                 otp
                         ))
         );
 
-        MvcResult result = actions.andReturn();
-        int status = result.getResponse().getStatus();
-        if (status == 200) {
-            actions.andExpect(jsonPath("$.status").value("OTP_VERIFIED"))
-                    .andExpect(jsonPath("$.sessionIssued").value(false))
-                    .andExpect(jsonPath("$.accessToken").isNotEmpty())
-                    .andExpect(jsonPath("$.tokenType").value("Bearer"))
-                    .andExpect(jsonPath("$.expiresIn").value(900))
-                    .andExpect(jsonPath("$.refreshToken").doesNotExist())
-                    .andExpect(header().string("Cache-Control", containsString("no-store")));
 
-            String token = JsonMapper.builder().build()
-                    .readTree(result.getResponse().getContentAsString())
-                    .get("accessToken").asText();
-            Jwt decoded = jwtDecoder.decode(token);
-            assertEquals("CUSTOMER", decoded.getClaimAsString("identity_type"));
-            assertEquals("access", decoded.getClaimAsString("token_use"));
-            assertEquals("avera-test", decoded.getClaimAsString("iss"));
-            assertEquals(List.of("avera-api-test"), decoded.getAudience());
-            assertEquals(findIdentityId().toString(), decoded.getSubject());
+        MvcResult result = actions.andReturn();
+
+        int status = result.getResponse().getStatus();
+
+
+        if (status == 200) {
+
+            actions
+
+                    .andExpect(jsonPath("$.status")
+                            .value("OTP_VERIFIED"))
+
+                    .andExpect(jsonPath("$.sessionIssued")
+                            .value(true))
+
+                    .andExpect(jsonPath("$.sessionId")
+                            .isNotEmpty())
+
+                    .andExpect(jsonPath("$.accessToken")
+                            .isNotEmpty())
+
+                    .andExpect(jsonPath("$.refreshToken")
+                            .isNotEmpty())
+
+                    .andExpect(jsonPath("$.tokenType")
+                            .value("Bearer"))
+
+                    .andExpect(jsonPath("$.expiresIn")
+                            .value(900))
+
+                    .andExpect(jsonPath("$.idleExpiresAt")
+                            .isNotEmpty())
+
+                    .andExpect(jsonPath("$.absoluteExpiresAt")
+                            .isNotEmpty())
+
+                    .andExpect(header().string(
+                            "Cache-Control",
+                            containsString("no-store")
+                    ));
+
+
+            var response = JsonMapper.builder()
+                    .build()
+                    .readTree(
+                            result.getResponse()
+                                    .getContentAsString()
+                    );
+
+
+            String accessToken =
+                    response.get("accessToken").asText();
+
+            String refreshToken =
+                    response.get("refreshToken").asText();
+
+            String sessionId =
+                    response.get("sessionId").asText();
+
+
+            assertFalse(accessToken.isBlank());
+
+            assertTrue(
+                    refreshToken.startsWith("avrt_")
+            );
+
+            assertEquals(48, refreshToken.length());
+
+
+            assertEquals(
+
+                    sessionId,
+
+                    UUID.fromString(sessionId).toString()
+            );
+
+
+            Jwt decoded = jwtDecoder.decode(accessToken);
+
+
+            assertEquals(
+
+                    "CUSTOMER",
+
+                    decoded.getClaimAsString("identity_type")
+            );
+
+
+            assertEquals(
+
+                    "access",
+
+                    decoded.getClaimAsString("token_use")
+            );
+
+
+            assertEquals(
+
+                    "avera-test",
+
+                    decoded.getClaimAsString("iss")
+            );
+
+
+            assertEquals(
+
+                    List.of("avera-api-test"),
+
+                    decoded.getAudience()
+            );
+
+
+            assertEquals(
+
+                    findIdentityId().toString(),
+
+                    decoded.getSubject()
+            );
+
+
+            assertEquals(
+
+                    sessionId,
+
+                    decoded.getClaimAsString("sid")
+            );
+
+
             assertNotNull(decoded.getId());
+
+
+            assertEquals(
+
+                    decoded.getId(),
+
+                    UUID.fromString(decoded.getId()).toString()
+            );
+
+
+            assertNull(
+                    result.getRequest().getSession(false)
+            );
+
         } else if (status >= 400) {
-            actions.andExpect(jsonPath("$.accessToken").doesNotExist());
+
+            actions
+
+                    .andExpect(jsonPath("$.accessToken")
+                            .doesNotExist())
+
+                    .andExpect(jsonPath("$.refreshToken")
+                            .doesNotExist())
+
+                    .andExpect(jsonPath("$.sessionId")
+                            .doesNotExist());
         }
+
+
         return actions;
     }
 
@@ -1084,6 +1248,39 @@ class CustomerOtpEndToEndIntegrationTest {
             latestMessage.set(null);
         }
 
+        jdbcTemplate.update("""
+        DELETE FROM auth_refresh_tokens
+        WHERE session_id IN (
+            SELECT s.id
+            FROM auth_sessions s
+            JOIN auth_identities ai
+                ON ai.id = s.identity_id
+            WHERE ai.identity_type = 'CUSTOMER'
+              AND ai.mobile_number = ?
+        )
+        """, MOBILE);
+
+
+        jdbcTemplate.update("""
+        DELETE FROM auth_session_selection_challenges
+        WHERE identity_id IN (
+            SELECT id
+            FROM auth_identities
+            WHERE identity_type = 'CUSTOMER'
+              AND mobile_number = ?
+        )
+        """, MOBILE);
+
+
+        jdbcTemplate.update("""
+        DELETE FROM auth_sessions
+        WHERE identity_id IN (
+            SELECT id
+            FROM auth_identities
+            WHERE identity_type = 'CUSTOMER'
+              AND mobile_number = ?
+        )
+        """, MOBILE);
 
         jdbcTemplate.update("""
                 DELETE FROM customer_profiles

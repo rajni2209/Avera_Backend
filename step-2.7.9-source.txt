@@ -1,0 +1,5466 @@
+﻿
+==================================================
+FILE: C:\Users\Rajnikant Kumar\OneDrive\Documents\avera-backend\src\main\java\com\avera\auth\api\AccessToken.java
+==================================================
+package com.avera.auth.api;
+
+import java.time.Instant;
+
+public record AccessToken(
+
+        String tokenValue,
+
+        Instant issuedAt,
+
+        Instant expiresAt,
+
+        long expiresInSeconds
+
+) {
+
+    @Override
+    public String toString() {
+
+        return "AccessToken["
+
+                + "tokenValue=REDACTED"
+
+                + ", issuedAt=" + issuedAt
+
+                + ", expiresAt=" + expiresAt
+
+                + ", expiresInSeconds=" + expiresInSeconds
+
+                + "]";
+    }
+}
+
+==================================================
+FILE: C:\Users\Rajnikant Kumar\OneDrive\Documents\avera-backend\src\main\java\com\avera\auth\api\AveraPrincipal.java
+==================================================
+package com.avera.auth.api;
+
+import java.security.Principal;
+import java.util.Objects;
+import java.util.UUID;
+
+public record AveraPrincipal(
+        UUID identityId,
+        IdentityType identityType,
+        UUID tokenId
+) implements Principal {
+
+    public AveraPrincipal {
+
+        Objects.requireNonNull(identityId);
+        Objects.requireNonNull(identityType);
+        Objects.requireNonNull(tokenId);
+    }
+
+    @Override
+    public String getName() {
+
+        return identityId.toString();
+    }
+
+    public boolean isCustomer() {
+
+        return identityType == IdentityType.CUSTOMER;
+    }
+
+    public boolean isStaff() {
+
+        return identityType == IdentityType.STAFF;
+    }
+}
+
+==================================================
+FILE: C:\Users\Rajnikant Kumar\OneDrive\Documents\avera-backend\src\main\java\com\avera\auth\api\CustomerAccessTokenIssuer.java
+==================================================
+package com.avera.auth.api;
+
+public interface CustomerAccessTokenIssuer {
+
+    AccessToken issueForCustomer(
+            CustomerAuthenticationResult authentication
+    );
+}
+
+==================================================
+FILE: C:\Users\Rajnikant Kumar\OneDrive\Documents\avera-backend\src\main\java\com\avera\auth\api\CustomerAuthenticationResult.java
+==================================================
+package com.avera.auth.api;
+
+import java.time.Instant;
+import java.util.UUID;
+
+public record CustomerAuthenticationResult(
+
+        UUID identityId,
+
+        boolean newCustomer,
+
+        Instant authenticatedAt
+
+) {
+}
+
+==================================================
+FILE: C:\Users\Rajnikant Kumar\OneDrive\Documents\avera-backend\src\main\java\com\avera\auth\internal\controller\AuthVerificationController.java
+==================================================
+package com.avera.auth.internal.controller;
+
+import com.avera.auth.api.AuthAuthorities;
+import com.avera.auth.api.AveraPrincipal;
+
+import com.avera.auth.internal.dto.AuthenticatedIdentityResponse;
+
+import com.avera.common.api.ClientAddressResolver;
+
+import jakarta.servlet.http.HttpServletRequest;
+
+import lombok.RequiredArgsConstructor;
+
+import org.springframework.context.annotation.Profile;
+import org.springframework.http.CacheControl;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.GrantedAuthority;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.util.Set;
+import java.util.stream.Collectors;
+
+@RestController
+@RequestMapping("/api/v1/auth")
+@RequiredArgsConstructor
+@Profile("(dev | test) & !prod")
+public class AuthVerificationController {
+
+    private final ClientAddressResolver clientAddressResolver;
+
+
+    @GetMapping("/me")
+    public ResponseEntity<AuthenticatedIdentityResponse> currentIdentity(
+
+            @AuthenticationPrincipal AveraPrincipal principal,
+
+            Authentication authentication,
+
+            HttpServletRequest request
+    ) {
+
+        return authenticatedResponse(
+                principal,
+                authentication,
+                request
+        );
+    }
+
+
+    @GetMapping("/verification/customer")
+    public ResponseEntity<AuthenticatedIdentityResponse> verifyCustomer(
+
+            @AuthenticationPrincipal AveraPrincipal principal,
+
+            Authentication authentication,
+
+            HttpServletRequest request
+    ) {
+
+        return authenticatedResponse(
+                principal,
+                authentication,
+                request
+        );
+    }
+
+
+    @GetMapping("/verification/staff")
+    public ResponseEntity<AuthenticatedIdentityResponse> verifyStaff(
+
+            @AuthenticationPrincipal AveraPrincipal principal,
+
+            Authentication authentication,
+
+            HttpServletRequest request
+    ) {
+
+        return authenticatedResponse(
+                principal,
+                authentication,
+                request
+        );
+    }
+
+
+    @GetMapping("/verification/staff-create")
+    public ResponseEntity<AuthenticatedIdentityResponse> verifyStaffCreationPermission(
+
+            @AuthenticationPrincipal AveraPrincipal principal,
+
+            Authentication authentication,
+
+            HttpServletRequest request
+    ) {
+
+        return authenticatedResponse(
+                principal,
+                authentication,
+                request
+        );
+    }
+
+
+    @GetMapping("/verification/customer-profile")
+    public ResponseEntity<AuthenticatedIdentityResponse> verifyCustomerProfilePermission(
+
+            @AuthenticationPrincipal AveraPrincipal principal,
+
+            Authentication authentication,
+
+            HttpServletRequest request
+    ) {
+
+        return authenticatedResponse(
+                principal,
+                authentication,
+                request
+        );
+    }
+
+
+    private ResponseEntity<AuthenticatedIdentityResponse> authenticatedResponse(
+
+            AveraPrincipal principal,
+
+            Authentication authentication,
+
+            HttpServletRequest request
+    ) {
+
+        clientAddressResolver.requireLoopback(request);
+
+
+        Set<String> permissions =
+                authentication.getAuthorities()
+
+                        .stream()
+
+                        .map(GrantedAuthority::getAuthority)
+
+                        .filter(authority ->
+                                authority.startsWith(
+                                        AuthAuthorities.PERMISSION_PREFIX
+                                )
+                        )
+
+                        .map(authority ->
+                                authority.substring(
+                                        AuthAuthorities.PERMISSION_PREFIX.length()
+                                )
+                        )
+
+                        .collect(Collectors.toUnmodifiableSet());
+
+
+        AuthenticatedIdentityResponse response =
+                new AuthenticatedIdentityResponse(
+
+                        principal.identityId(),
+
+                        principal.identityType(),
+
+                        permissions
+                );
+
+
+        return ResponseEntity.ok()
+
+                .cacheControl(CacheControl.noStore())
+
+                .body(response);
+    }
+}
+
+==================================================
+FILE: C:\Users\Rajnikant Kumar\OneDrive\Documents\avera-backend\src\main\java\com\avera\auth\internal\controller\StaffAuthenticationController.java
+==================================================
+package com.avera.auth.internal.controller;
+
+import com.avera.auth.api.AccessToken;
+
+import com.avera.auth.internal.dto.StaffAuthenticationResult;
+import com.avera.auth.internal.dto.StaffAuthenticationStatus;
+import com.avera.auth.internal.dto.StaffLoginRequest;
+import com.avera.auth.internal.dto.StaffLoginResponse;
+import com.avera.auth.internal.dto.StaffPasswordChangeRequest;
+import com.avera.auth.internal.dto.StaffPasswordChangeResult;
+import com.avera.auth.internal.dto.StaffPasswordChangeResponse;
+
+import com.avera.auth.internal.jwt.JwtTokenService;
+
+import com.avera.auth.internal.service.StaffAuthenticationService;
+import com.avera.auth.internal.service.StaffPasswordChangeService;
+
+import com.avera.common.api.ClientAddressResolver;
+
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.validation.Valid;
+
+import lombok.RequiredArgsConstructor;
+
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.annotation.Profile;
+import org.springframework.http.CacheControl;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.*;
+
+import java.net.InetAddress;
+
+@RestController
+@RequestMapping("/api/v1/auth/staff")
+@RequiredArgsConstructor
+@Profile("(dev | test) & !prod")
+@ConditionalOnProperty(
+        prefix = "avera.auth.staff-login",
+        name = "http-enabled",
+        havingValue = "true"
+)
+public class StaffAuthenticationController {
+
+    private final StaffAuthenticationService authenticationService;
+
+    private final StaffPasswordChangeService passwordChangeService;
+
+    private final ClientAddressResolver clientAddressResolver;
+
+    private final JwtTokenService tokenService;
+
+
+    @PostMapping(
+            value = "/login",
+            consumes = MediaType.APPLICATION_JSON_VALUE,
+            produces = MediaType.APPLICATION_JSON_VALUE
+    )
+    public ResponseEntity<StaffLoginResponse> login(
+
+            @Valid @RequestBody StaffLoginRequest request,
+
+            HttpServletRequest servletRequest
+    ) {
+
+        InetAddress clientAddress =
+                clientAddressResolver.requireLoopback(
+                        servletRequest
+                );
+
+
+        StaffAuthenticationResult result =
+                authenticationService.authenticate(
+                        clientAddress,
+                        request
+                );
+
+
+        AccessToken accessToken = null;
+
+
+        if (result.status()
+                == StaffAuthenticationStatus.PASSWORD_VERIFIED) {
+
+            accessToken =
+                    tokenService.issueForStaff(result);
+        }
+
+
+        return ResponseEntity.ok()
+
+                .cacheControl(CacheControl.noStore())
+
+                .body(
+                        StaffLoginResponse.from(
+                                result,
+                                accessToken
+                        )
+                );
+    }
+
+
+    @PostMapping(
+            value = "/password/change",
+            consumes = MediaType.APPLICATION_JSON_VALUE,
+            produces = MediaType.APPLICATION_JSON_VALUE
+    )
+    public ResponseEntity<StaffPasswordChangeResponse> changePassword(
+
+            @Valid @RequestBody StaffPasswordChangeRequest request,
+
+            HttpServletRequest servletRequest
+    ) {
+
+        InetAddress clientAddress =
+                clientAddressResolver.requireLoopback(
+                        servletRequest
+                );
+
+
+        StaffPasswordChangeResult result =
+                passwordChangeService.changePassword(
+                        clientAddress,
+                        request
+                );
+
+
+        return ResponseEntity.ok()
+
+                .cacheControl(CacheControl.noStore())
+
+                .body(StaffPasswordChangeResponse.from(result));
+    }
+}
+
+==================================================
+FILE: C:\Users\Rajnikant Kumar\OneDrive\Documents\avera-backend\src\main\java\com\avera\auth\internal\dto\AuthenticatedIdentityResponse.java
+==================================================
+package com.avera.auth.internal.dto;
+
+import com.avera.auth.api.IdentityType;
+
+import java.util.Set;
+import java.util.UUID;
+
+public record AuthenticatedIdentityResponse(
+
+        UUID identityId,
+
+        IdentityType identityType,
+
+        Set<String> permissions
+
+) {
+
+    public AuthenticatedIdentityResponse {
+
+        permissions = Set.copyOf(permissions);
+    }
+}
+
+==================================================
+FILE: C:\Users\Rajnikant Kumar\OneDrive\Documents\avera-backend\src\main\java\com\avera\auth\internal\dto\StaffAuthenticationResult.java
+==================================================
+package com.avera.auth.internal.dto;
+
+import java.time.Instant;
+import java.util.UUID;
+
+public record StaffAuthenticationResult(
+
+        UUID identityId,
+
+        StaffAuthenticationStatus status,
+
+        Instant authenticatedAt
+
+) {
+
+    public boolean requiresPasswordChange() {
+
+        return status ==
+                StaffAuthenticationStatus.PASSWORD_CHANGE_REQUIRED;
+    }
+}
+
+==================================================
+FILE: C:\Users\Rajnikant Kumar\OneDrive\Documents\avera-backend\src\main\java\com\avera\auth\internal\dto\StaffLoginRequest.java
+==================================================
+package com.avera.auth.internal.dto;
+
+import jakarta.validation.constraints.Size;
+
+public record StaffLoginRequest(
+
+        @Size(max = 254)
+        String identifier,
+
+        @Size(max = 256)
+        String password
+
+) {
+
+    @Override
+    public String toString() {
+
+        return "StaffLoginRequest[credentials=REDACTED]";
+    }
+}
+
+==================================================
+FILE: C:\Users\Rajnikant Kumar\OneDrive\Documents\avera-backend\src\main\java\com\avera\auth\internal\dto\StaffLoginResponse.java
+==================================================
+package com.avera.auth.internal.dto;
+
+import com.avera.auth.api.AccessToken;
+
+import com.fasterxml.jackson.annotation.JsonInclude;
+
+import java.util.Objects;
+
+@JsonInclude(JsonInclude.Include.NON_NULL)
+public record StaffLoginResponse(
+
+        StaffAuthenticationStatus status,
+
+        boolean mustChangePassword,
+
+        boolean sessionIssued,
+
+        String accessToken,
+
+        String tokenType,
+
+        Long expiresIn
+
+) {
+
+    public static StaffLoginResponse from(
+
+            StaffAuthenticationResult result,
+
+            AccessToken accessToken
+    ) {
+
+        Objects.requireNonNull(result, "result");
+
+
+        if (result.requiresPasswordChange()) {
+
+            if (accessToken != null) {
+
+                throw new IllegalArgumentException(
+                        "Access token is not allowed before mandatory password change."
+                );
+            }
+
+
+            return new StaffLoginResponse(
+
+                    result.status(),
+
+                    true,
+
+                    false,
+
+                    null,
+
+                    null,
+
+                    null
+            );
+        }
+
+
+        if (result.status()
+                != StaffAuthenticationStatus.PASSWORD_VERIFIED) {
+
+            throw new IllegalArgumentException(
+                    "Unsupported staff authentication status."
+            );
+        }
+
+
+        Objects.requireNonNull(accessToken, "accessToken");
+
+
+        return new StaffLoginResponse(
+
+                result.status(),
+
+                false,
+
+                false,
+
+                accessToken.tokenValue(),
+
+                "Bearer",
+
+                accessToken.expiresInSeconds()
+        );
+    }
+
+
+    @Override
+    public String toString() {
+
+        return "StaffLoginResponse["
+
+                + "status=" + status
+
+                + ", mustChangePassword=" + mustChangePassword
+
+                + ", sessionIssued=" + sessionIssued
+
+                + ", accessToken=REDACTED"
+
+                + ", tokenType=" + tokenType
+
+                + ", expiresIn=" + expiresIn
+
+                + "]";
+    }
+}
+
+==================================================
+FILE: C:\Users\Rajnikant Kumar\OneDrive\Documents\avera-backend\src\main\java\com\avera\auth\internal\jwt\AveraAuthenticationToken.java
+==================================================
+package com.avera.auth.internal.jwt;
+
+import com.avera.auth.api.AveraPrincipal;
+
+import org.springframework.security.authentication.AbstractAuthenticationToken;
+import org.springframework.security.core.GrantedAuthority;
+import org.springframework.security.core.Transient;
+
+import java.util.Collection;
+import java.util.Objects;
+
+@Transient
+final class AveraAuthenticationToken
+        extends AbstractAuthenticationToken {
+
+    private final AveraPrincipal principal;
+
+    AveraAuthenticationToken(
+            AveraPrincipal principal,
+            Collection<? extends GrantedAuthority> authorities
+    ) {
+
+        super(authorities);
+
+        this.principal = Objects.requireNonNull(principal);
+
+        super.setAuthenticated(true);
+    }
+
+    @Override
+    public AveraPrincipal getPrincipal() {
+
+        return principal;
+    }
+
+    @Override
+    public Object getCredentials() {
+
+        return null;
+    }
+
+    @Override
+    public void setAuthenticated(boolean authenticated) {
+
+        if (authenticated) {
+
+            throw new IllegalArgumentException(
+                    "Cannot manually mark authentication as trusted"
+            );
+        }
+
+        super.setAuthenticated(false);
+    }
+}
+
+==================================================
+FILE: C:\Users\Rajnikant Kumar\OneDrive\Documents\avera-backend\src\main\java\com\avera\auth\internal\jwt\AveraJwtAuthenticationConverter.java
+==================================================
+package com.avera.auth.internal.jwt;
+
+import com.avera.auth.api.AuthAuthorities;
+import com.avera.auth.api.AuthorizationQuery;
+import com.avera.auth.api.AveraPrincipal;
+import com.avera.auth.api.IdentityStatus;
+import com.avera.auth.api.IdentityType;
+
+import com.avera.auth.internal.entity.AuthIdentity;
+import com.avera.auth.internal.entity.PasswordCredential;
+import com.avera.auth.internal.repository.AuthIdentityRepository;
+import com.avera.auth.internal.repository.PasswordCredentialRepository;
+
+import lombok.RequiredArgsConstructor;
+
+import org.springframework.context.annotation.Profile;
+import org.springframework.core.convert.converter.Converter;
+import org.springframework.security.authentication.AbstractAuthenticationToken;
+import org.springframework.security.core.GrantedAuthority;
+import org.springframework.security.core.authority.FactorGrantedAuthority;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.server.resource.InvalidBearerTokenException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.util.LinkedHashSet;
+import java.util.Set;
+import java.util.UUID;
+
+@Service
+@RequiredArgsConstructor
+@Profile("(dev | test) & !prod")
+public class AveraJwtAuthenticationConverter
+        implements Converter<Jwt, AbstractAuthenticationToken> {
+
+    private final AuthIdentityRepository identityRepository;
+
+    private final PasswordCredentialRepository credentialRepository;
+
+    private final AuthorizationQuery authorizationQuery;
+
+
+    @Override
+    @Transactional(
+            readOnly = true,
+            isolation = Isolation.REPEATABLE_READ
+    )
+    public AbstractAuthenticationToken convert(Jwt jwt) {
+
+        // 1. Extract verified identity information.
+
+        UUID identityId = parseUuid(jwt.getSubject());
+
+        UUID tokenId = parseUuid(jwt.getId());
+
+        IdentityType identityType = resolveIdentityType(jwt);
+
+
+        // 2. Retrieve the current identity.
+
+        AuthIdentity identity = identityRepository
+                .findById(identityId)
+                .orElseThrow(this::invalidToken);
+
+
+        // 3. Ensure the token belongs to the correct identity type.
+
+        if (identity.getIdentityType() != identityType) {
+
+            throw invalidToken();
+        }
+
+
+        // 4. Only active accounts can authenticate.
+
+        if (identity.getStatus() != IdentityStatus.ACTIVE) {
+
+            throw invalidToken();
+        }
+
+
+        // 5. Apply staff-specific authentication restrictions.
+
+        if (identityType == IdentityType.STAFF) {
+
+            validateStaffCredentials(identityId);
+        }
+
+
+        // 6. Retrieve current permissions from PostgreSQL.
+
+        Set<String> permissions =
+                authorizationQuery.findBasePermissions(identityId);
+
+
+        // 7. Construct granted authorities.
+
+        Set<GrantedAuthority> authorities =
+                new LinkedHashSet<>();
+
+        String identityAuthority =
+                identityType == IdentityType.CUSTOMER
+
+                        ? AuthAuthorities.CUSTOMER
+
+                        : AuthAuthorities.STAFF;
+
+        authorities.add(
+                new SimpleGrantedAuthority(identityAuthority)
+        );
+
+
+        for (String permission : permissions) {
+
+            authorities.add(
+                    new SimpleGrantedAuthority(
+                            AuthAuthorities.permission(permission)
+                    )
+            );
+        }
+
+
+        // Preserve Spring Security's bearer authentication factor.
+
+        authorities.add(
+                FactorGrantedAuthority.fromAuthority(
+                        FactorGrantedAuthority.BEARER_AUTHORITY
+                )
+        );
+
+
+        // 8. Create authenticated principal.
+
+        AveraPrincipal principal = new AveraPrincipal(
+
+                identityId,
+
+                identityType,
+
+                tokenId
+        );
+
+
+        // 9. Return trusted authentication object.
+
+        return new AveraAuthenticationToken(
+                principal,
+                authorities
+        );
+    }
+
+
+    private void validateStaffCredentials(UUID identityId) {
+
+        PasswordCredential credential =
+                credentialRepository.findById(identityId)
+                        .orElseThrow(this::invalidToken);
+
+        if (credential.isMustChangePassword()) {
+
+            throw invalidToken();
+        }
+    }
+
+
+    private IdentityType resolveIdentityType(Jwt jwt) {
+
+        Object identityType = jwt.getClaims()
+                .get(JwtClaimNames.IDENTITY_TYPE);
+
+        if (IdentityType.CUSTOMER.name().equals(identityType)) {
+
+            return IdentityType.CUSTOMER;
+        }
+
+        if (IdentityType.STAFF.name().equals(identityType)) {
+
+            return IdentityType.STAFF;
+        }
+
+        throw invalidToken();
+    }
+
+
+    private UUID parseUuid(String value) {
+
+        if (value == null || value.length() != 36) {
+
+            throw invalidToken();
+        }
+
+        try {
+
+            UUID uuid = UUID.fromString(value);
+
+            if (!uuid.toString().equals(value)) {
+
+                throw invalidToken();
+            }
+
+            return uuid;
+
+        } catch (IllegalArgumentException exception) {
+
+            throw invalidToken();
+        }
+    }
+
+
+    private InvalidBearerTokenException invalidToken() {
+
+        return new InvalidBearerTokenException(
+                "Invalid access token."
+        );
+    }
+}
+
+==================================================
+FILE: C:\Users\Rajnikant Kumar\OneDrive\Documents\avera-backend\src\main\java\com\avera\auth\internal\jwt\JwtKeyConfig.java
+==================================================
+package com.avera.auth.internal.jwt;
+
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Profile;
+import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.security.oauth2.jwt.JwtEncoder;
+import org.springframework.security.oauth2.jwt.MappedJwtClaimSetConverter;
+import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
+import org.springframework.security.oauth2.jwt.NimbusJwtEncoder;
+
+import java.security.GeneralSecurityException;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.SecureRandom;
+import java.security.interfaces.RSAPrivateKey;
+import java.security.interfaces.RSAPublicKey;
+import java.time.Clock;
+import java.util.HashMap;
+import java.util.Map;
+
+@Configuration(proxyBeanMethods = false)
+@Profile("(dev | test) & !prod")
+@EnableConfigurationProperties(JwtProperties.class)
+public class JwtKeyConfig {
+
+    private static final int RSA_KEY_SIZE = 3072;
+
+    @Bean
+    KeyPair jwtSigningKeyPair() {
+
+        try {
+
+            KeyPairGenerator generator =
+                    KeyPairGenerator.getInstance("RSA");
+
+            generator.initialize(
+                    RSA_KEY_SIZE,
+                    new SecureRandom()
+            );
+
+            return generator.generateKeyPair();
+
+        } catch (GeneralSecurityException exception) {
+
+            throw new IllegalStateException(
+                    "Unable to initialize JWT signing keys",
+                    exception
+            );
+        }
+    }
+
+    @Bean
+    JwtEncoder jwtEncoder(
+
+            @Qualifier("jwtSigningKeyPair")
+            KeyPair signingKeyPair
+
+    ) {
+
+        RSAPublicKey publicKey =
+                (RSAPublicKey) signingKeyPair.getPublic();
+
+        RSAPrivateKey privateKey =
+                (RSAPrivateKey) signingKeyPair.getPrivate();
+
+        return NimbusJwtEncoder
+                .withKeyPair(publicKey, privateKey)
+                .algorithm(SignatureAlgorithm.RS256)
+                .build();
+    }
+
+    @Bean
+    JwtDecoder jwtDecoder(
+
+            @Qualifier("jwtSigningKeyPair")
+            KeyPair signingKeyPair,
+
+            JwtProperties properties,
+
+            @Qualifier("otpClock")
+            Clock clock
+
+    ) {
+
+        RSAPublicKey publicKey =
+                (RSAPublicKey) signingKeyPair.getPublic();
+
+        NimbusJwtDecoder decoder = NimbusJwtDecoder
+
+                .withPublicKey(publicKey)
+
+                .signatureAlgorithm(SignatureAlgorithm.RS256)
+
+                .build();
+
+
+        MappedJwtClaimSetConverter defaultConverter =
+                MappedJwtClaimSetConverter.withDefaults(
+                        Map.of()
+                );
+
+
+        decoder.setClaimSetConverter(claims -> {
+
+            Map<String, Object> converted =
+                    new HashMap<>(
+                            defaultConverter.convert(claims)
+                    );
+
+            // Do not allow an absent issued-at claim
+            // to be synthesized automatically.
+
+            if (claims.get("iat") == null) {
+                converted.remove("iat");
+            }
+
+            return converted;
+        });
+
+
+        decoder.setJwtValidator(
+                new JwtAccessTokenValidator(
+                        properties,
+                        clock
+                )
+        );
+
+        return decoder;
+    }
+}
+
+==================================================
+FILE: C:\Users\Rajnikant Kumar\OneDrive\Documents\avera-backend\src\main\java\com\avera\auth\internal\jwt\JwtProperties.java
+==================================================
+package com.avera.auth.internal.jwt;
+
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotBlank;
+
+import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.validation.annotation.Validated;
+
+@Validated
+@ConfigurationProperties(prefix = "avera.auth.jwt")
+public record JwtProperties(
+
+        @NotBlank
+        String issuer,
+
+        @NotBlank
+        String audience,
+
+        @Min(60)
+        @Max(900)
+        int accessTokenValiditySeconds
+
+) {
+}
+
+==================================================
+FILE: C:\Users\Rajnikant Kumar\OneDrive\Documents\avera-backend\src\main\java\com\avera\auth\internal\jwt\JwtTokenService.java
+==================================================
+package com.avera.auth.internal.jwt;
+
+import com.avera.auth.api.AccessToken;
+import com.avera.auth.api.CustomerAuthenticationResult;
+import com.avera.auth.api.IdentityType;
+import com.avera.auth.internal.dto.StaffAuthenticationResult;
+import com.avera.auth.internal.dto.StaffAuthenticationStatus;
+import com.avera.common.api.AveraException;
+import com.avera.auth.api.AccessToken;
+import com.avera.auth.api.CustomerAccessTokenIssuer;
+
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.context.annotation.Profile;
+import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.jwt.JwtClaimsSet;
+import org.springframework.security.oauth2.jwt.JwtEncoder;
+import org.springframework.security.oauth2.jwt.JwtEncoderParameters;
+import org.springframework.security.oauth2.jwt.JwsHeader;
+import org.springframework.stereotype.Service;
+
+
+import java.time.Clock;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.List;
+import java.util.Objects;
+import java.util.UUID;
+
+@Service
+@Profile("(dev | test) & !prod")
+public class JwtTokenService implements CustomerAccessTokenIssuer {
+
+    private final JwtEncoder jwtEncoder;
+
+    private final JwtProperties properties;
+
+    private final Clock clock;
+
+
+    public JwtTokenService(
+
+            JwtEncoder jwtEncoder,
+
+            JwtProperties properties,
+
+            @Qualifier("otpClock") Clock clock
+
+    ) {
+
+        this.jwtEncoder = jwtEncoder;
+
+        this.properties = properties;
+
+        this.clock = clock;
+    }
+
+
+    @Override
+    public AccessToken issueForCustomer(
+
+            CustomerAuthenticationResult authentication
+
+    ) {
+
+        Objects.requireNonNull(authentication);
+
+        return generateAccessToken(
+
+                authentication.identityId(),
+
+                IdentityType.CUSTOMER
+        );
+    }
+
+
+    public AccessToken issueForStaff(
+
+            StaffAuthenticationResult authentication
+
+    ) {
+
+        Objects.requireNonNull(authentication);
+
+
+        if (authentication.status()
+                != StaffAuthenticationStatus.PASSWORD_VERIFIED) {
+
+            throw new AveraException(
+
+                    AveraException.Kind.FORBIDDEN,
+
+                    "PASSWORD_CHANGE_REQUIRED",
+
+                    "Password change is required before access can be granted."
+            );
+        }
+
+
+        return generateAccessToken(
+
+                authentication.identityId(),
+
+                IdentityType.STAFF
+        );
+    }
+
+
+    private AccessToken generateAccessToken(
+
+            UUID identityId,
+
+            IdentityType identityType
+
+    ) {
+
+        Objects.requireNonNull(identityId);
+
+        Objects.requireNonNull(identityType);
+
+
+        Instant issuedAt = clock.instant()
+                .truncatedTo(ChronoUnit.SECONDS);
+
+
+        Instant expiresAt = issuedAt.plusSeconds(
+
+                properties.accessTokenValiditySeconds()
+        );
+
+
+        String tokenId = UUID.randomUUID().toString();
+
+
+        JwtClaimsSet claims = JwtClaimsSet.builder()
+
+                .issuer(properties.issuer())
+
+                .subject(identityId.toString())
+
+                .audience(List.of(properties.audience()))
+
+                .issuedAt(issuedAt)
+
+                .notBefore(issuedAt)
+
+                .expiresAt(expiresAt)
+
+                .id(tokenId)
+
+                .claim(
+                        JwtClaimNames.IDENTITY_TYPE,
+                        identityType.name()
+                )
+
+                .claim(
+                        JwtClaimNames.TOKEN_USE,
+                        JwtClaimNames.ACCESS_TOKEN
+                )
+
+                .build();
+
+
+        JwsHeader header = JwsHeader
+
+                .with(SignatureAlgorithm.RS256)
+
+                .type("JWT")
+
+                .build();
+
+
+        Jwt jwt = jwtEncoder.encode(
+
+                JwtEncoderParameters.from(
+                        header,
+                        claims
+                )
+        );
+
+
+        return new AccessToken(
+
+                jwt.getTokenValue(),
+
+                issuedAt,
+
+                expiresAt,
+
+                properties.accessTokenValiditySeconds()
+        );
+    }
+}
+
+==================================================
+FILE: C:\Users\Rajnikant Kumar\OneDrive\Documents\avera-backend\src\main\java\com\avera\auth\internal\service\CustomerAuthenticationService.java
+==================================================
+package com.avera.auth.internal.service;
+
+import com.avera.auth.api.CustomerAuthentication;
+import com.avera.auth.api.CustomerAuthenticationResult;
+import com.avera.auth.api.IdentityType;
+
+import com.avera.auth.internal.entity.AuthIdentity;
+import com.avera.auth.internal.entity.IdentityRole;
+import com.avera.auth.internal.entity.Role;
+import com.avera.auth.internal.entity.RoleScope;
+
+import com.avera.auth.internal.otp.OtpService;
+import com.avera.auth.internal.otp.OtpVerification;
+
+import com.avera.auth.internal.repository.AuthIdentityRepository;
+import com.avera.auth.internal.repository.IdentityRoleRepository;
+import com.avera.auth.internal.repository.RoleRepository;
+
+import com.avera.common.api.AveraException;
+
+import jakarta.persistence.EntityManager;
+
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.net.InetAddress;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.UUID;
+
+@Service
+public class CustomerAuthenticationService
+        implements CustomerAuthentication {
+
+    private static final String CUSTOMER_ROLE_CODE =
+            "CUSTOMER";
+
+    private final OtpService otpService;
+
+    private final AuthIdentityRepository identityRepository;
+
+    private final RoleRepository roleRepository;
+
+    private final IdentityRoleRepository identityRoleRepository;
+
+    private final EntityManager entityManager;
+
+    private final Clock clock;
+
+
+    public CustomerAuthenticationService(
+
+            OtpService otpService,
+
+            AuthIdentityRepository identityRepository,
+
+            RoleRepository roleRepository,
+
+            IdentityRoleRepository identityRoleRepository,
+
+            EntityManager entityManager,
+
+            @Qualifier("otpClock") Clock clock
+    ) {
+
+        this.otpService = otpService;
+
+        this.identityRepository = identityRepository;
+
+        this.roleRepository = roleRepository;
+
+        this.identityRoleRepository =
+                identityRoleRepository;
+
+        this.entityManager = entityManager;
+
+        this.clock = clock;
+    }
+
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public CustomerAuthenticationResult authenticate(
+
+            UUID challengeId,
+
+            String otp,
+
+            InetAddress clientAddress
+    ) {
+
+        // 1. Verify and consume the OTP.
+
+        OtpVerification verification =
+                otpService.verifyCustomerOtp(
+
+                        challengeId,
+
+                        otp,
+
+                        clientAddress
+                );
+
+
+        if (!verification.isVerified()) {
+
+            throw new AveraException(
+
+                    AveraException.Kind.BAD_REQUEST,
+
+                    "OTP_INVALID_OR_EXPIRED",
+
+                    "The OTP is invalid or has expired."
+            );
+        }
+
+
+        // 2. Obtain the trusted mobile number.
+
+        String mobileNumber =
+                verification.mobileNumber();
+
+        Instant now = clock.instant();
+
+
+        // 3. Search for an existing customer identity.
+
+        AuthIdentity identity = identityRepository
+                .findByMobileForUpdate(
+
+                        IdentityType.CUSTOMER,
+
+                        mobileNumber
+                )
+                .orElse(null);
+
+
+        boolean newCustomer = false;
+
+
+        // 4. Create identity if it does not exist.
+
+        if (identity == null) {
+
+            int inserted =
+                    identityRepository
+                            .insertVerifiedCustomerIfAbsent(
+
+                                    UUID.randomUUID(),
+
+                                    mobileNumber,
+
+                                    now
+                            );
+
+
+            newCustomer = inserted == 1;
+
+
+            identity = identityRepository
+                    .findByMobileForUpdate(
+
+                            IdentityType.CUSTOMER,
+
+                            mobileNumber
+                    )
+                    .orElseThrow(
+                            this::accountUnavailable
+                    );
+        }
+
+
+        // 5. Validate identity status.
+
+        validateIdentity(identity);
+
+
+        // 6. Retrieve the default customer role.
+
+        Role customerRole = findCustomerRole();
+
+
+        // 7. Assign role or validate existing assignment.
+
+        if (newCustomer) {
+
+            assignCustomerRole(
+
+                    identity.getId(),
+
+                    customerRole,
+
+                    now
+            );
+
+        } else {
+
+            validateCustomerRoleAssignment(
+
+                    identity.getId(),
+
+                    customerRole.getId()
+            );
+        }
+
+
+        // 8. Return authenticated identity information.
+
+        return new CustomerAuthenticationResult(
+
+                identity.getId(),
+
+                newCustomer,
+
+                now
+        );
+    }
+
+
+    private void validateIdentity(AuthIdentity identity) {
+
+        if (!identity.isCustomer()
+                || !identity.isActive()) {
+
+            throw new AveraException(
+
+                    AveraException.Kind.FORBIDDEN,
+
+                    "CUSTOMER_ACCOUNT_UNAVAILABLE",
+
+                    "This customer account is unavailable."
+            );
+        }
+    }
+
+
+    private Role findCustomerRole() {
+
+        Role role = roleRepository
+                .findByCodeAndActiveTrue(CUSTOMER_ROLE_CODE)
+                .orElseThrow(this::accountUnavailable);
+
+
+        if (role.getIdentityType() != IdentityType.CUSTOMER
+                || role.getRoleScope() != RoleScope.ACCOUNT) {
+
+            throw accountUnavailable();
+        }
+
+        return role;
+    }
+
+
+    private void assignCustomerRole(
+
+            UUID identityId,
+
+            Role role,
+
+            Instant now
+    ) {
+
+        IdentityRole assignment = IdentityRole.assign(
+
+                identityId,
+
+                role,
+
+                now
+        );
+
+        entityManager.persist(assignment);
+
+        entityManager.flush();
+    }
+
+
+    private void validateCustomerRoleAssignment(
+
+            UUID identityId,
+
+            UUID roleId
+    ) {
+
+        boolean assigned = identityRoleRepository
+                .findAllById_IdentityId(identityId)
+                .stream()
+                .anyMatch(assignment ->
+
+                        roleId.equals(
+                                assignment.getId().getRoleId()
+                        )
+                );
+
+
+        if (!assigned) {
+
+            throw new AveraException(
+
+                    AveraException.Kind.FORBIDDEN,
+
+                    "CUSTOMER_ROLE_NOT_ASSIGNED",
+
+                    "This customer account is unavailable."
+            );
+        }
+    }
+
+
+    private AveraException accountUnavailable() {
+
+        return new AveraException(
+
+                AveraException.Kind.SERVICE_UNAVAILABLE,
+
+                "CUSTOMER_ACCOUNT_SERVICE_UNAVAILABLE",
+
+                "Unable to process customer account. "
+                        + "Please try again later."
+        );
+    }
+}
+
+==================================================
+FILE: C:\Users\Rajnikant Kumar\OneDrive\Documents\avera-backend\src\main\java\com\avera\auth\internal\service\StaffAuthenticationService.java
+==================================================
+package com.avera.auth.internal.service;
+
+import com.avera.auth.api.IdentityStatus;
+import com.avera.auth.api.IdentityType;
+
+import com.avera.auth.internal.dto.StaffAuthenticationResult;
+import com.avera.auth.internal.dto.StaffAuthenticationStatus;
+import com.avera.auth.internal.dto.StaffLoginRequest;
+
+import com.avera.auth.internal.entity.AuthIdentity;
+import com.avera.auth.internal.entity.PasswordCredential;
+
+import com.avera.auth.internal.password.StaffPasswordService;
+import com.avera.auth.internal.password.TemporaryPasswordGenerator;
+
+import com.avera.auth.internal.repository.AuthIdentityRepository;
+import com.avera.auth.internal.repository.PasswordCredentialRepository;
+
+import com.avera.auth.internal.validation.MobileNumberNormalizer;
+import com.avera.auth.internal.validation.StaffEmailNormalizer;
+
+import com.avera.auth.internal.ratelimit.StaffLoginRateLimiter;
+
+import java.net.InetAddress;
+
+import com.avera.common.api.AveraException;
+
+import lombok.extern.slf4j.Slf4j;
+
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Clock;
+import java.util.Optional;
+
+@Slf4j
+@Service
+public class StaffAuthenticationService {
+
+    private final AuthIdentityRepository identityRepository;
+
+    private final PasswordCredentialRepository credentialRepository;
+
+    private final StaffPasswordService passwordService;
+
+    private final MobileNumberNormalizer mobileNumberNormalizer;
+
+    private final StaffEmailNormalizer emailNormalizer;
+
+    private final Clock clock;
+
+    private final String dummyPasswordHash;
+
+    private final StaffLoginRateLimiter rateLimiter;
+
+
+    public StaffAuthenticationService(
+
+            AuthIdentityRepository identityRepository,
+
+            PasswordCredentialRepository credentialRepository,
+
+            StaffPasswordService passwordService,
+
+            MobileNumberNormalizer mobileNumberNormalizer,
+
+            StaffEmailNormalizer emailNormalizer,
+
+            TemporaryPasswordGenerator temporaryPasswordGenerator,
+
+            StaffLoginRateLimiter rateLimiter,
+
+            @Qualifier("otpClock") Clock clock
+    ) {
+
+        this.identityRepository = identityRepository;
+
+        this.credentialRepository = credentialRepository;
+
+        this.passwordService = passwordService;
+
+        this.mobileNumberNormalizer = mobileNumberNormalizer;
+
+        this.emailNormalizer = emailNormalizer;
+
+        this.clock = clock;
+
+        this.rateLimiter = rateLimiter;
+
+
+        // Generate a dummy hash once during application startup.
+
+        this.dummyPasswordHash =
+                passwordService.encodeNewPassword(
+
+                        temporaryPasswordGenerator.generate()
+                );
+    }
+
+    @Transactional(readOnly = true)
+    public StaffAuthenticationResult authenticate(
+
+            InetAddress clientAddress,
+
+            StaffLoginRequest request
+    ) {
+
+        return authenticateInternal(
+
+                clientAddress,
+
+                request,
+
+                false
+        );
+    }
+
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public StaffAuthenticationResult authenticateForPasswordChange(
+
+            InetAddress clientAddress,
+
+            StaffLoginRequest request
+    ) {
+
+        return authenticateInternal(
+
+                clientAddress,
+
+                request,
+
+                true
+        );
+    }
+
+
+    private StaffAuthenticationResult authenticateInternal(
+            InetAddress clientAddress,
+            StaffLoginRequest request,
+            boolean lockForUpdate
+    ) {
+
+        // 1. Apply IP-based rate limiting.
+        rateLimiter.checkIp(clientAddress);
+
+        // 2. Validate the incoming request.
+        if (request == null) {
+            throw invalidCredentials();
+        }
+
+        // 3. Resolve the staff identity.
+        AuthIdentity identity = findStaffIdentity(
+                request.identifier(),
+                lockForUpdate
+        ).orElse(null);
+
+        // 4. Apply account-based rate limiting.
+        rateLimiter.checkAccount(
+                identity == null ? null : identity.getId(),
+                request.identifier()
+        );
+
+        // 5. Handle an unknown account.
+        if (identity == null) {
+            performDummyPasswordVerification(
+                    request.password()
+            );
+
+            throw invalidCredentials();
+        }
+
+        // 6. Retrieve stored password credentials.
+        PasswordCredential credential = (
+                lockForUpdate
+                        ? credentialRepository.findByIdentityForUpdate(
+                        identity.getId()
+                )
+                        : credentialRepository.findById(
+                        identity.getId()
+                )
+        ).orElse(null);
+
+        if (credential == null) {
+            performDummyPasswordVerification(
+                    request.password()
+            );
+
+            throw invalidCredentials();
+        }
+
+        // 7. Verify the submitted password.
+        boolean passwordMatches = verifyPassword(
+                request.password(),
+                credential.getPasswordHash()
+        );
+
+        if (!passwordMatches) {
+            throw invalidCredentials();
+        }
+
+        // 8. Validate identity type and account status.
+        if (!identity.isStaff()) {
+            throw invalidCredentials();
+        }
+
+        IdentityStatus identityStatus = identity.getStatus();
+
+        if (identityStatus != IdentityStatus.ACTIVE
+                && identityStatus != IdentityStatus.PENDING_ACTIVATION) {
+
+            throw invalidCredentials();
+        }
+
+        // 9. Check mandatory password-change requirement.
+        boolean mustChangePassword =
+                credential.isMustChangePassword();
+
+        if (identityStatus == IdentityStatus.PENDING_ACTIVATION
+                && !mustChangePassword) {
+
+            log.warn(
+                    "Inconsistent pending staff credential state"
+            );
+
+            throw invalidCredentials();
+        }
+
+        // 10. Determine authentication outcome.
+        StaffAuthenticationStatus authenticationStatus =
+                mustChangePassword
+                        ? StaffAuthenticationStatus.PASSWORD_CHANGE_REQUIRED
+                        : StaffAuthenticationStatus.PASSWORD_VERIFIED;
+
+        // 11. Return internal authentication result.
+        return new StaffAuthenticationResult(
+                identity.getId(),
+                authenticationStatus,
+                clock.instant()
+        );
+    }
+
+
+    private Optional<AuthIdentity> findStaffIdentity(
+
+            String identifier,
+
+            boolean lockForUpdate
+    ) {
+
+        if (identifier == null
+
+                || identifier.isBlank()
+
+                || identifier.length() > 254) {
+
+            return Optional.empty();
+        }
+
+
+        try {
+
+            if (identifier.contains("@")) {
+
+                String email =
+                        emailNormalizer.normalize(
+                                identifier
+                        );
+
+                return lockForUpdate
+
+                        ? identityRepository
+                        .findByEmailForUpdate(
+                                IdentityType.STAFF,
+                                email
+                        )
+
+                        : identityRepository
+                        .findByIdentityTypeAndEmail(
+                                IdentityType.STAFF,
+                                email
+                        );
+            }
+
+
+            String mobileNumber =
+                    mobileNumberNormalizer.normalize(
+                            identifier
+                    );
+
+
+            return lockForUpdate
+
+                    ? identityRepository
+                    .findByMobileForUpdate(
+                            IdentityType.STAFF,
+                            mobileNumber
+                    )
+
+                    : identityRepository
+                    .findByIdentityTypeAndMobileNumber(
+                            IdentityType.STAFF,
+                            mobileNumber
+                    );
+
+        } catch (AveraException ex) {
+
+            if ("INVALID_EMAIL_ADDRESS".equals(ex.getCode())
+
+                    || "INVALID_MOBILE_NUMBER"
+                    .equals(ex.getCode())) {
+
+                return Optional.empty();
+            }
+
+            throw ex;
+        }
+    }
+
+
+    private boolean verifyPassword(
+
+            String submittedPassword,
+
+            String storedPasswordHash
+    ) {
+
+        if (storedPasswordHash == null
+
+                || storedPasswordHash.isBlank()) {
+
+            performDummyPasswordVerification(
+                    submittedPassword
+            );
+
+            return false;
+        }
+
+
+        try {
+
+            return passwordService.matches(
+
+                    submittedPassword,
+
+                    storedPasswordHash
+            );
+
+        } catch (IllegalArgumentException ex) {
+
+            log.warn(
+                    "Stored staff password encoding is invalid"
+            );
+
+            performDummyPasswordVerification(
+                    submittedPassword
+            );
+
+            return false;
+        }
+    }
+
+
+    private void performDummyPasswordVerification(
+            String submittedPassword
+    ) {
+
+        passwordService.matches(
+
+                submittedPassword,
+
+                dummyPasswordHash
+        );
+    }
+
+
+    private AveraException invalidCredentials() {
+
+        return new AveraException(
+
+                AveraException.Kind.UNAUTHORIZED,
+
+                "INVALID_CREDENTIALS",
+
+                "Invalid login credentials."
+        );
+    }
+}
+
+==================================================
+FILE: C:\Users\Rajnikant Kumar\OneDrive\Documents\avera-backend\src\main\java\com\avera\auth\internal\session\ActiveSessionView.java
+==================================================
+package com.avera.auth.internal.session;
+
+import com.avera.auth.internal.entity.AuthSession;
+
+import java.time.Instant;
+import java.util.Objects;
+import java.util.UUID;
+
+public record ActiveSessionView(
+
+        UUID sessionId,
+
+        String deviceName,
+
+        Instant createdAt,
+
+        Instant lastRefreshedAt,
+
+        Instant idleExpiresAt,
+
+        Instant absoluteExpiresAt
+
+) {
+
+    public ActiveSessionView {
+
+        Objects.requireNonNull(sessionId);
+        Objects.requireNonNull(createdAt);
+        Objects.requireNonNull(lastRefreshedAt);
+        Objects.requireNonNull(idleExpiresAt);
+        Objects.requireNonNull(absoluteExpiresAt);
+    }
+
+
+    public static ActiveSessionView from(
+            AuthSession session,
+            Instant now
+    ) {
+
+        Objects.requireNonNull(session);
+        Objects.requireNonNull(now);
+
+        if (!session.isUsableAt(now)) {
+
+            throw new IllegalArgumentException(
+                    "Session is not usable."
+            );
+        }
+
+        return new ActiveSessionView(
+
+                session.getId(),
+
+                session.getDeviceName(),
+
+                session.getCreatedAt(),
+
+                session.getLastRefreshedAt(),
+
+                session.getIdleExpiresAt(),
+
+                session.getAbsoluteExpiresAt()
+        );
+    }
+}
+
+==================================================
+FILE: C:\Users\Rajnikant Kumar\OneDrive\Documents\avera-backend\src\main\java\com\avera\auth\internal\session\CreatedSession.java
+==================================================
+package com.avera.auth.internal.session;
+
+import com.avera.auth.api.IdentityType;
+
+import java.time.Instant;
+import java.util.Objects;
+import java.util.UUID;
+
+public record CreatedSession(
+
+        UUID sessionId,
+
+        UUID identityId,
+
+        IdentityType identityType,
+
+        String refreshToken,
+
+        Instant createdAt,
+
+        Instant idleExpiresAt,
+
+        Instant absoluteExpiresAt
+
+) {
+
+    public CreatedSession {
+
+        Objects.requireNonNull(sessionId);
+        Objects.requireNonNull(identityId);
+        Objects.requireNonNull(identityType);
+        Objects.requireNonNull(refreshToken);
+        Objects.requireNonNull(createdAt);
+        Objects.requireNonNull(idleExpiresAt);
+        Objects.requireNonNull(absoluteExpiresAt);
+
+        if (!refreshToken.startsWith("avrt_")
+                || refreshToken.length() != 48) {
+
+            throw new IllegalArgumentException(
+                    "Invalid refresh token."
+            );
+        }
+
+        if (!idleExpiresAt.isAfter(createdAt)
+                || idleExpiresAt.isAfter(absoluteExpiresAt)) {
+
+            throw new IllegalArgumentException(
+                    "Invalid session expiration timestamps."
+            );
+        }
+    }
+
+
+    @Override
+    public String toString() {
+
+        return "CreatedSession["
+
+                + "sessionId=" + sessionId
+
+                + ", identityId=" + identityId
+
+                + ", identityType=" + identityType
+
+                + ", refreshToken=[REDACTED]"
+
+                + ", createdAt=" + createdAt
+
+                + ", idleExpiresAt=" + idleExpiresAt
+
+                + ", absoluteExpiresAt=" + absoluteExpiresAt
+
+                + "]";
+    }
+}
+
+==================================================
+FILE: C:\Users\Rajnikant Kumar\OneDrive\Documents\avera-backend\src\main\java\com\avera\auth\internal\session\GeneratedSessionToken.java
+==================================================
+package com.avera.auth.internal.session;
+
+import java.util.Objects;
+
+public record GeneratedSessionToken(
+
+        SessionTokenPurpose purpose,
+
+        String tokenValue,
+
+        byte[] tokenHash
+
+) {
+
+    public GeneratedSessionToken {
+
+        Objects.requireNonNull(purpose);
+        Objects.requireNonNull(tokenValue);
+        Objects.requireNonNull(tokenHash);
+
+        if (tokenHash.length != 32) {
+
+            throw new IllegalArgumentException(
+                    "Invalid session token hash length."
+            );
+        }
+
+        if (!tokenValue.startsWith(purpose.getPrefix())
+                || tokenValue.length() != 48) {
+
+            throw new IllegalArgumentException(
+                    "Invalid session token format."
+            );
+        }
+
+        tokenHash = tokenHash.clone();
+    }
+
+
+    @Override
+    public byte[] tokenHash() {
+
+        return tokenHash.clone();
+    }
+
+
+    @Override
+    public String toString() {
+
+        return "GeneratedSessionToken["
+
+                + "purpose=" + purpose
+
+                + ", tokenValue=[REDACTED]"
+
+                + ", tokenHash=[REDACTED]"
+
+                + "]";
+    }
+}
+
+==================================================
+FILE: C:\Users\Rajnikant Kumar\OneDrive\Documents\avera-backend\src\main\java\com\avera\auth\internal\session\RefreshRotationOutcome.java
+==================================================
+package com.avera.auth.internal.session;
+
+import java.util.Objects;
+
+public record RefreshRotationOutcome(
+
+        Status status,
+
+        RefreshSessionResult result
+
+) {
+
+    enum Status {
+
+        ROTATED,
+
+        REUSE_DETECTED
+    }
+
+
+    public RefreshRotationOutcome {
+
+        Objects.requireNonNull(status);
+
+        if (status == Status.ROTATED && result == null) {
+
+            throw new IllegalArgumentException(
+                    "Successful rotation requires a result."
+            );
+        }
+
+        if (status == Status.REUSE_DETECTED
+                && result != null) {
+
+            throw new IllegalArgumentException(
+                    "Reuse detection cannot return a refresh token."
+            );
+        }
+    }
+
+
+    static RefreshRotationOutcome rotated(
+            RefreshSessionResult result
+    ) {
+
+        return new RefreshRotationOutcome(
+                Status.ROTATED,
+                Objects.requireNonNull(result)
+        );
+    }
+
+
+    static RefreshRotationOutcome reuseDetected() {
+
+        return new RefreshRotationOutcome(
+                Status.REUSE_DETECTED,
+                null
+        );
+    }
+
+
+    public boolean isReuseDetected() {
+
+        return status == Status.REUSE_DETECTED;
+    }
+}
+
+==================================================
+FILE: C:\Users\Rajnikant Kumar\OneDrive\Documents\avera-backend\src\main\java\com\avera\auth\internal\session\RefreshSessionResult.java
+==================================================
+package com.avera.auth.internal.session;
+
+import com.avera.auth.api.IdentityType;
+
+import java.time.Instant;
+import java.util.Objects;
+import java.util.UUID;
+
+public record RefreshSessionResult(
+
+        UUID sessionId,
+
+        UUID identityId,
+
+        IdentityType identityType,
+
+        String refreshToken,
+
+        Instant refreshedAt,
+
+        Instant idleExpiresAt,
+
+        Instant absoluteExpiresAt
+
+) {
+
+    public RefreshSessionResult {
+
+        Objects.requireNonNull(sessionId);
+        Objects.requireNonNull(identityId);
+        Objects.requireNonNull(identityType);
+        Objects.requireNonNull(refreshToken);
+        Objects.requireNonNull(refreshedAt);
+        Objects.requireNonNull(idleExpiresAt);
+        Objects.requireNonNull(absoluteExpiresAt);
+
+        if (!refreshToken.startsWith("avrt_")
+                || refreshToken.length() != 48) {
+
+            throw new IllegalArgumentException(
+                    "Invalid refresh token."
+            );
+        }
+
+        if (!idleExpiresAt.isAfter(refreshedAt)
+                || idleExpiresAt.isAfter(absoluteExpiresAt)) {
+
+            throw new IllegalArgumentException(
+                    "Invalid session expiration timestamps."
+            );
+        }
+    }
+
+
+    @Override
+    public String toString() {
+
+        return "RefreshSessionResult["
+
+                + "sessionId=" + sessionId
+
+                + ", identityId=" + identityId
+
+                + ", identityType=" + identityType
+
+                + ", refreshToken=[REDACTED]"
+
+                + ", refreshedAt=" + refreshedAt
+
+                + ", idleExpiresAt=" + idleExpiresAt
+
+                + ", absoluteExpiresAt=" + absoluteExpiresAt
+
+                + "]";
+    }
+}
+
+==================================================
+FILE: C:\Users\Rajnikant Kumar\OneDrive\Documents\avera-backend\src\main\java\com\avera\auth\internal\session\RefreshTokenRotationService.java
+==================================================
+package com.avera.auth.internal.session;
+
+import com.avera.common.api.AveraException;
+
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+public class RefreshTokenRotationService {
+
+    private final RefreshTokenTransactionService transactionService;
+
+
+    public RefreshTokenRotationService(
+            RefreshTokenTransactionService transactionService
+    ) {
+
+        this.transactionService = transactionService;
+    }
+
+
+    @Transactional(propagation = Propagation.NEVER)
+    public RefreshSessionResult rotate(
+            String rawRefreshToken
+    ) {
+
+        RefreshRotationOutcome outcome =
+                transactionService.execute(rawRefreshToken);
+
+        // The database transaction has already committed.
+        if (outcome.isReuseDetected()) {
+
+            throw new AveraException(
+                    AveraException.Kind.UNAUTHORIZED,
+                    "INVALID_REFRESH_TOKEN",
+                    "Invalid or expired refresh token."
+            );
+        }
+
+        return outcome.result();
+    }
+}
+
+==================================================
+FILE: C:\Users\Rajnikant Kumar\OneDrive\Documents\avera-backend\src\main\java\com\avera\auth\internal\session\RefreshTokenTransactionService.java
+==================================================
+package com.avera.auth.internal.session;
+
+import com.avera.auth.api.IdentityType;
+
+import com.avera.auth.internal.entity.AuthIdentity;
+import com.avera.auth.internal.entity.AuthSession;
+import com.avera.auth.internal.entity.PasswordCredential;
+import com.avera.auth.internal.entity.RefreshToken;
+import com.avera.auth.internal.entity.SessionRevocationReason;
+
+import com.avera.auth.internal.repository.AuthIdentityRepository;
+import com.avera.auth.internal.repository.AuthSessionRepository;
+import com.avera.auth.internal.repository.PasswordCredentialRepository;
+import com.avera.auth.internal.repository.RefreshTokenRepository;
+
+import com.avera.common.api.AveraException;
+
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
+
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.security.MessageDigest;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+
+import java.util.UUID;
+
+@Service
+public class RefreshTokenTransactionService {
+
+    private final AuthIdentityRepository identityRepository;
+
+    private final PasswordCredentialRepository credentialRepository;
+
+    private final AuthSessionRepository sessionRepository;
+
+    private final RefreshTokenRepository refreshTokenRepository;
+
+    private final SessionTokenService tokenService;
+
+    private final SessionProperties properties;
+
+    private final EntityManager entityManager;
+
+    private final Clock clock;
+
+
+    public RefreshTokenTransactionService(
+            AuthIdentityRepository identityRepository,
+            PasswordCredentialRepository credentialRepository,
+            AuthSessionRepository sessionRepository,
+            RefreshTokenRepository refreshTokenRepository,
+            SessionTokenService tokenService,
+            SessionProperties properties,
+            EntityManager entityManager,
+            @Qualifier("otpClock") Clock clock
+    ) {
+
+        this.identityRepository = identityRepository;
+        this.credentialRepository = credentialRepository;
+        this.sessionRepository = sessionRepository;
+        this.refreshTokenRepository = refreshTokenRepository;
+        this.tokenService = tokenService;
+        this.properties = properties;
+        this.entityManager = entityManager;
+        this.clock = clock;
+    }
+
+
+    // ========================================================
+    // TRANSACTIONAL REFRESH OPERATION
+    // ========================================================
+
+    @Transactional(
+            propagation = Propagation.REQUIRED,
+            isolation = Isolation.READ_COMMITTED
+    )
+    public RefreshRotationOutcome execute(
+            String rawRefreshToken
+    ) {
+
+        byte[] tokenHash =
+                tokenService.hashRefreshToken(rawRefreshToken)
+                        .orElseThrow(this::invalidRefreshToken);
+
+        RefreshRoute route =
+                resolveRefreshRoute(tokenHash);
+
+        AuthIdentity identity =
+                lockEligibleIdentity(route.identityId());
+
+        validateCredentialEligibility(identity);
+
+        AuthSession session =
+                lockSession(route, identity);
+
+        RefreshToken existingToken =
+                lockRefreshToken(route, tokenHash);
+
+        Instant now =
+                clock.instant()
+                        .truncatedTo(ChronoUnit.MICROS);
+
+        if (!session.isUsableAt(now)) {
+
+            throw invalidRefreshToken();
+        }
+
+        // Detect replay before normal token eligibility checks.
+        if (existingToken.isConsumed()) {
+
+            revokeCompromisedSession(session, now);
+
+            // Do not throw an exception here.
+            // Return normally so the transaction commits.
+            return RefreshRotationOutcome.reuseDetected();
+        }
+
+        if (!existingToken.isUsableAt(now)) {
+
+            throw invalidRefreshToken();
+        }
+
+        if (now.isBefore(session.getLastRefreshedAt())) {
+
+            throw invalidRefreshToken();
+        }
+
+        return rotateActiveToken(
+                identity,
+                session,
+                existingToken,
+                now
+        );
+    }
+
+
+    // ========================================================
+    // COMPROMISED SESSION REVOCATION
+    // ========================================================
+
+    private void revokeCompromisedSession(
+            AuthSession session,
+            Instant now
+    ) {
+
+        session.revoke(
+                SessionRevocationReason.REFRESH_TOKEN_REUSE,
+                now
+        );
+
+        refreshTokenRepository
+                .findActiveBySessionIdForUpdate(
+                        session.getId()
+                )
+                .ifPresent(activeToken ->
+                        activeToken.revoke(now)
+                );
+
+        refreshTokenRepository.flush();
+
+        sessionRepository.flush();
+    }
+
+
+    // ========================================================
+    // NORMAL REFRESH TOKEN ROTATION
+    // ========================================================
+
+    private RefreshRotationOutcome rotateActiveToken(
+            AuthIdentity identity,
+            AuthSession session,
+            RefreshToken existingToken,
+            Instant now
+    ) {
+
+        Instant newIdleExpiry =
+                calculateIdleExpiry(session, now);
+
+        GeneratedSessionToken generated =
+                tokenService.generateRefreshToken();
+
+        RefreshToken replacement =
+                RefreshToken.create(
+                        session.getId(),
+                        generated.tokenHash(),
+                        now,
+                        newIdleExpiry
+                );
+
+        session.refresh(now, newIdleExpiry);
+
+        existingToken.consume(replacement, now);
+
+        // Release the partial unique ACTIVE constraint.
+        refreshTokenRepository.flush();
+
+        // The replacement foreign key is deferred.
+        refreshTokenRepository.saveAndFlush(replacement);
+
+        RefreshSessionResult result =
+                new RefreshSessionResult(
+                        session.getId(),
+                        identity.getId(),
+                        identity.getIdentityType(),
+                        generated.tokenValue(),
+                        now,
+                        session.getIdleExpiresAt(),
+                        session.getAbsoluteExpiresAt()
+                );
+
+        return RefreshRotationOutcome.rotated(result);
+    }
+
+
+    // ========================================================
+    // INITIAL TOKEN ROUTING
+    // ========================================================
+
+    private RefreshRoute resolveRefreshRoute(
+            byte[] tokenHash
+    ) {
+
+        RefreshToken token =
+                refreshTokenRepository
+                        .findByTokenHash(tokenHash)
+                        .orElseThrow(this::invalidRefreshToken);
+
+        AuthSession session =
+                sessionRepository
+                        .findById(token.getSessionId())
+                        .orElseThrow(this::invalidRefreshToken);
+
+        RefreshRoute route =
+                new RefreshRoute(
+                        token.getId(),
+                        session.getId(),
+                        session.getIdentityId()
+                );
+
+        entityManager.detach(token);
+
+        entityManager.detach(session);
+
+        return route;
+    }
+
+
+    // ========================================================
+    // IDENTITY LOCKING
+    // ========================================================
+
+    private AuthIdentity lockEligibleIdentity(
+            UUID identityId
+    ) {
+
+        AuthIdentity identity =
+                identityRepository
+                        .findByIdForUpdate(identityId)
+                        .orElseThrow(this::invalidRefreshToken);
+
+        entityManager.refresh(
+                identity,
+                LockModeType.PESSIMISTIC_WRITE
+        );
+
+        if (!identity.isActive()) {
+
+            throw invalidRefreshToken();
+        }
+
+        return identity;
+    }
+
+
+    // ========================================================
+    // STAFF CREDENTIAL ELIGIBILITY
+    // ========================================================
+
+    private void validateCredentialEligibility(
+            AuthIdentity identity
+    ) {
+
+        if (identity.getIdentityType()
+                != IdentityType.STAFF) {
+
+            return;
+        }
+
+        PasswordCredential credential =
+                credentialRepository
+                        .findByIdentityForUpdate(
+                                identity.getId()
+                        )
+                        .orElseThrow(this::invalidRefreshToken);
+
+        entityManager.refresh(
+                credential,
+                LockModeType.PESSIMISTIC_WRITE
+        );
+
+        if (credential.isMustChangePassword()) {
+
+            throw invalidRefreshToken();
+        }
+    }
+
+
+    // ========================================================
+    // SESSION LOCKING
+    // ========================================================
+
+    private AuthSession lockSession(
+            RefreshRoute route,
+            AuthIdentity identity
+    ) {
+
+        AuthSession session =
+                sessionRepository
+                        .findByIdForUpdate(route.sessionId())
+                        .orElseThrow(this::invalidRefreshToken);
+
+        entityManager.refresh(
+                session,
+                LockModeType.PESSIMISTIC_WRITE
+        );
+
+        if (!session.getIdentityId()
+                .equals(identity.getId())
+
+                || session.getIdentityType()
+                != identity.getIdentityType()) {
+
+            throw invalidRefreshToken();
+        }
+
+        return session;
+    }
+
+
+    // ========================================================
+    // REFRESH TOKEN LOCKING
+    // ========================================================
+
+    private RefreshToken lockRefreshToken(
+            RefreshRoute route,
+            byte[] expectedHash
+    ) {
+
+        RefreshToken token =
+                refreshTokenRepository
+                        .findByIdForUpdate(route.tokenId())
+                        .orElseThrow(this::invalidRefreshToken);
+
+        entityManager.refresh(
+                token,
+                LockModeType.PESSIMISTIC_WRITE
+        );
+
+        if (!token.getSessionId()
+                .equals(route.sessionId())
+
+                || !MessageDigest.isEqual(
+                token.getTokenHash(),
+                expectedHash
+        )) {
+
+            throw invalidRefreshToken();
+        }
+
+        return token;
+    }
+
+
+    // ========================================================
+    // SESSION EXPIRATION CALCULATION
+    // ========================================================
+
+    private Instant calculateIdleExpiry(
+            AuthSession session,
+            Instant now
+    ) {
+
+        SessionProperties.SessionPolicy policy =
+                switch (session.getIdentityType()) {
+
+                    case CUSTOMER -> properties.customer();
+
+                    case STAFF -> properties.staff();
+                };
+
+        Instant requestedExpiry =
+                now.plus(policy.idleTimeout())
+                        .truncatedTo(ChronoUnit.MICROS);
+
+        if (requestedExpiry.isBefore(
+                session.getIdleExpiresAt()
+        )) {
+
+            requestedExpiry =
+                    session.getIdleExpiresAt();
+        }
+
+        if (requestedExpiry.isAfter(
+                session.getAbsoluteExpiresAt()
+        )) {
+
+            requestedExpiry =
+                    session.getAbsoluteExpiresAt();
+        }
+
+        return requestedExpiry;
+    }
+
+
+    // ========================================================
+    // ERROR HANDLING
+    // ========================================================
+
+    private AveraException invalidRefreshToken() {
+
+        return new AveraException(
+                AveraException.Kind.UNAUTHORIZED,
+                "INVALID_REFRESH_TOKEN",
+                "Invalid or expired refresh token."
+        );
+    }
+
+
+    private record RefreshRoute(
+
+            UUID tokenId,
+
+            UUID sessionId,
+
+            UUID identityId
+
+    ) {
+    }
+}
+
+==================================================
+FILE: C:\Users\Rajnikant Kumar\OneDrive\Documents\avera-backend\src\main\java\com\avera\auth\internal\session\SessionConfig.java
+==================================================
+package com.avera.auth.internal.session;
+
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.context.annotation.Configuration;
+
+@Configuration(proxyBeanMethods = false)
+@EnableConfigurationProperties(SessionProperties.class)
+public class SessionConfig {
+}
+
+==================================================
+FILE: C:\Users\Rajnikant Kumar\OneDrive\Documents\avera-backend\src\main\java\com\avera\auth\internal\session\SessionCreationResult.java
+==================================================
+package com.avera.auth.internal.session;
+
+import java.util.List;
+import java.util.Objects;
+
+public record SessionCreationResult(
+
+        SessionCreationStatus status,
+
+        CreatedSession session,
+
+        List<ActiveSessionView> activeSessions,
+
+        SessionSelectionRequired selectionChallenge
+
+) {
+
+    public SessionCreationResult {
+
+        Objects.requireNonNull(status);
+        Objects.requireNonNull(activeSessions);
+
+        activeSessions = List.copyOf(activeSessions);
+
+        switch (status) {
+
+            case SESSION_CREATED -> {
+
+                if (session == null
+                        || !activeSessions.isEmpty()
+                        || selectionChallenge != null) {
+
+                    throw new IllegalArgumentException(
+                            "Invalid successful session result."
+                    );
+                }
+            }
+
+            case SESSION_LIMIT_REACHED -> {
+
+                if (session != null
+                        || selectionChallenge == null
+                        || activeSessions.size() != 2
+                        || activeSessions.get(0).sessionId()
+                        .equals(
+                                activeSessions.get(1).sessionId()
+                        )) {
+
+                    throw new IllegalArgumentException(
+                            "Invalid session limit result."
+                    );
+                }
+            }
+        }
+    }
+
+
+    public static SessionCreationResult created(
+            CreatedSession session
+    ) {
+
+        return new SessionCreationResult(
+                SessionCreationStatus.SESSION_CREATED,
+                Objects.requireNonNull(session),
+                List.of(),
+                null
+        );
+    }
+
+
+    public static SessionCreationResult limitReached(
+            List<ActiveSessionView> activeSessions,
+            SessionSelectionRequired selectionChallenge
+    ) {
+
+        return new SessionCreationResult(
+                SessionCreationStatus.SESSION_LIMIT_REACHED,
+                null,
+                activeSessions,
+                Objects.requireNonNull(selectionChallenge)
+        );
+    }
+
+
+    public boolean isSessionCreated() {
+
+        return status == SessionCreationStatus.SESSION_CREATED;
+    }
+
+
+    public boolean isSessionLimitReached() {
+
+        return status == SessionCreationStatus.SESSION_LIMIT_REACHED;
+    }
+}
+
+==================================================
+FILE: C:\Users\Rajnikant Kumar\OneDrive\Documents\avera-backend\src\main\java\com\avera\auth\internal\session\SessionCreationService.java
+==================================================
+package com.avera.auth.internal.session;
+
+import com.avera.auth.api.IdentityType;
+
+import com.avera.auth.internal.entity.AuthIdentity;
+import com.avera.auth.internal.entity.AuthSession;
+import com.avera.auth.internal.entity.PasswordCredential;
+import com.avera.auth.internal.entity.RefreshToken;
+import com.avera.auth.internal.entity.SessionStatus;
+import com.avera.auth.internal.entity.SessionRevocationReason;
+
+import com.avera.auth.internal.repository.AuthIdentityRepository;
+import com.avera.auth.internal.repository.AuthSessionRepository;
+import com.avera.auth.internal.repository.PasswordCredentialRepository;
+import com.avera.auth.internal.repository.RefreshTokenRepository;
+import com.avera.auth.internal.entity.SessionSelectionChallenge;
+
+import com.avera.auth.internal.repository
+        .SessionSelectionChallengeRepository;
+
+import com.avera.common.api.AveraException;
+
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+import java.util.UUID;
+
+@Service
+@Transactional(isolation = Isolation.READ_COMMITTED)
+public class SessionCreationService {
+
+    private final AuthIdentityRepository identityRepository;
+
+    private final PasswordCredentialRepository credentialRepository;
+
+    private final AuthSessionRepository sessionRepository;
+
+    private final RefreshTokenRepository refreshTokenRepository;
+
+    private final SessionTokenService tokenService;
+
+    private final SessionProperties properties;
+
+    private final SessionSelectionChallengeRepository challengeRepository;
+
+    private final Clock clock;
+
+
+    public SessionCreationService(
+            AuthIdentityRepository identityRepository,
+            PasswordCredentialRepository credentialRepository,
+            AuthSessionRepository sessionRepository,
+            RefreshTokenRepository refreshTokenRepository,
+            SessionTokenService tokenService,
+            SessionProperties properties,
+            SessionSelectionChallengeRepository challengeRepository,
+            @Qualifier("otpClock") Clock clock
+    ) {
+
+        this.identityRepository = identityRepository;
+        this.credentialRepository = credentialRepository;
+        this.sessionRepository = sessionRepository;
+        this.refreshTokenRepository = refreshTokenRepository;
+        this.tokenService = tokenService;
+        this.properties = properties;
+        this.challengeRepository = challengeRepository;
+        this.clock = clock;
+    }
+
+
+    // ========================================================
+    // CUSTOMER SESSION CREATION
+    // ========================================================
+
+    public SessionCreationResult createCustomerSession(
+            UUID identityId,
+            String deviceName
+    ) {
+
+        Objects.requireNonNull(identityId);
+
+        String normalizedDeviceName =
+                normalizeDeviceName(deviceName);
+
+        AuthIdentity identity =
+                lockEligibleIdentity(
+                        identityId,
+                        IdentityType.CUSTOMER
+                );
+
+        Instant now = currentTime();
+
+        List<AuthSession> activeSessions =
+                loadUsableSessions(identityId, now);
+
+        for (AuthSession session : activeSessions) {
+
+            revokeSession(
+                    session,
+                    SessionRevocationReason.SESSION_REPLACED,
+                    now
+            );
+        }
+
+        // Release the previous active session slot.
+        sessionRepository.flush();
+
+        CreatedSession createdSession =
+                createSession(
+                        identity,
+                        1,
+                        normalizedDeviceName,
+                        properties.customer(),
+                        now
+                );
+
+        return SessionCreationResult.created(createdSession);
+    }
+
+
+    // ========================================================
+    // STAFF SESSION CREATION
+    // ========================================================
+
+    public SessionCreationResult createStaffSession(
+            UUID identityId,
+            long verifiedCredentialVersion,
+            String deviceName
+    ) {
+
+        Objects.requireNonNull(identityId);
+
+        String normalizedDeviceName =
+                normalizeDeviceName(deviceName);
+
+        AuthIdentity identity =
+                lockEligibleIdentity(
+                        identityId,
+                        IdentityType.STAFF
+                );
+
+        PasswordCredential credential =
+                credentialRepository
+                        .findByIdentityForUpdate(identityId)
+                        .orElseThrow(this::invalidAuthentication);
+
+        if (credential.isMustChangePassword()) {
+
+            throw new AveraException(
+                    AveraException.Kind.FORBIDDEN,
+                    "PASSWORD_CHANGE_REQUIRED",
+                    "Password change is required."
+            );
+        }
+
+        if (verifiedCredentialVersion < 1
+                || credential.getCredentialVersion()
+                != verifiedCredentialVersion) {
+
+            throw invalidAuthentication();
+        }
+
+        Instant now = currentTime();
+
+        List<AuthSession> activeSessions =
+                loadUsableSessions(identityId, now);
+
+        if (activeSessions.size()
+                >= properties.staff().maxActiveSessions()) {
+
+            List<ActiveSessionView> views =
+                    activeSessions.stream()
+                            .map(session ->
+                                    ActiveSessionView.from(
+                                            session,
+                                            now
+                                    )
+                            )
+                            .toList();
+
+            SessionSelectionRequired challenge =
+                    issueSelectionChallenge(
+                            identityId,
+                            credential.getCredentialVersion(),
+                            normalizedDeviceName,
+                            now
+                    );
+
+            return SessionCreationResult.limitReached(
+                    views,
+                    challenge
+            );
+        }
+
+        invalidateActiveSelectionChallenge(identityId, now);
+
+        int availableSlot =
+                findAvailableStaffSlot(activeSessions);
+
+        // Release any slots occupied by expired sessions.
+        sessionRepository.flush();
+
+        CreatedSession createdSession =
+                createSession(
+                        identity,
+                        availableSlot,
+                        normalizedDeviceName,
+                        properties.staff(),
+                        now
+                );
+
+        return SessionCreationResult.created(createdSession);
+    }
+
+
+    // ========================================================
+    // IDENTITY VALIDATION
+    // ========================================================
+
+    private AuthIdentity lockEligibleIdentity(
+            UUID identityId,
+            IdentityType expectedType
+    ) {
+
+        AuthIdentity identity =
+                identityRepository
+                        .findByIdForUpdate(identityId)
+                        .orElseThrow(this::invalidAuthentication);
+
+        if (!identity.isActive()
+                || identity.getIdentityType() != expectedType) {
+
+            throw invalidAuthentication();
+        }
+
+        return identity;
+    }
+
+
+    // ========================================================
+    // SESSION LOADING AND EXPIRATION
+    // ========================================================
+
+    List<AuthSession> loadUsableSessions(
+            UUID identityId,
+            Instant now
+    ) {
+
+        List<AuthSession> activeSessions =
+                sessionRepository
+                        .findByIdentityAndStatusForUpdate(
+                                identityId,
+                                SessionStatus.ACTIVE
+                        );
+
+        List<AuthSession> usableSessions =
+                new ArrayList<>();
+
+        for (AuthSession session : activeSessions) {
+
+            if (session.isExpiredAt(now)) {
+
+                expireSession(session, now);
+
+            } else if (session.isUsableAt(now)) {
+
+                usableSessions.add(session);
+
+            } else {
+
+                throw new IllegalStateException(
+                        "Invalid authentication session state."
+                );
+            }
+        }
+
+        return usableSessions;
+    }
+
+
+    private void expireSession(
+            AuthSession session,
+            Instant now
+    ) {
+
+        session.expire(now);
+
+        refreshTokenRepository
+                .findActiveBySessionIdForUpdate(
+                        session.getId()
+                )
+                .ifPresent(token -> {
+
+                    if (token.isExpiredAt(now)) {
+
+                        token.expire(now);
+
+                    } else {
+
+                        token.revoke(now);
+                    }
+                });
+    }
+
+
+    // ========================================================
+    // SESSION REVOCATION
+    // ========================================================
+
+    void revokeSession(
+            AuthSession session,
+            SessionRevocationReason reason,
+            Instant now
+    ) {
+
+        session.revoke(reason, now);
+
+        refreshTokenRepository
+                .findActiveBySessionIdForUpdate(
+                        session.getId()
+                )
+                .ifPresent(token -> token.revoke(now));
+    }
+
+
+    // ========================================================
+    // SLOT ALLOCATION
+    // ========================================================
+
+    private int findAvailableStaffSlot(
+            List<AuthSession> activeSessions
+    ) {
+
+        for (int slot = 1;
+             slot <= properties.staff().maxActiveSessions();
+             slot++) {
+
+            int candidate = slot;
+
+            boolean occupied =
+                    activeSessions.stream()
+                            .anyMatch(session ->
+                                    session.getSessionSlot()
+                                            == candidate
+                            );
+
+            if (!occupied) {
+
+                return slot;
+            }
+        }
+
+        throw new IllegalStateException(
+                "No staff session slot is available."
+        );
+    }
+
+
+    // ========================================================
+    // SESSION AND REFRESH TOKEN PERSISTENCE
+    // ========================================================
+
+    CreatedSession createSession(
+            AuthIdentity identity,
+            int slot,
+            String deviceName,
+            SessionProperties.SessionPolicy policy,
+            Instant now
+    ) {
+
+        Instant absoluteExpiresAt =
+                now.plus(policy.absoluteTimeout())
+                        .truncatedTo(ChronoUnit.MICROS);
+
+        Instant idleExpiresAt =
+                now.plus(policy.idleTimeout())
+                        .truncatedTo(ChronoUnit.MICROS);
+
+        if (idleExpiresAt.isAfter(absoluteExpiresAt)) {
+
+            idleExpiresAt = absoluteExpiresAt;
+        }
+
+        GeneratedSessionToken generatedToken =
+                tokenService.generateRefreshToken();
+
+        AuthSession session =
+                sessionRepository.saveAndFlush(
+                        AuthSession.create(
+                                identity.getId(),
+                                identity.getIdentityType(),
+                                slot,
+                                deviceName,
+                                now,
+                                idleExpiresAt,
+                                absoluteExpiresAt
+                        )
+                );
+
+        refreshTokenRepository.saveAndFlush(
+                RefreshToken.create(
+                        session.getId(),
+                        generatedToken.tokenHash(),
+                        now,
+                        idleExpiresAt
+                )
+        );
+
+        return new CreatedSession(
+                session.getId(),
+                identity.getId(),
+                identity.getIdentityType(),
+                generatedToken.tokenValue(),
+                now,
+                idleExpiresAt,
+                absoluteExpiresAt
+        );
+    }
+
+    private SessionSelectionRequired issueSelectionChallenge(
+            UUID identityId,
+            long credentialVersion,
+            String deviceName,
+            Instant now
+    ) {
+
+        invalidateActiveSelectionChallenge(
+                identityId,
+                now
+        );
+
+        GeneratedSessionToken generated =
+                tokenService.generateSessionSelectionToken();
+
+        Instant expiresAt =
+                now.plus(properties.selectionChallengeValidity())
+                        .truncatedTo(ChronoUnit.MICROS);
+
+        SessionSelectionChallenge challenge =
+                SessionSelectionChallenge.create(
+                        identityId,
+                        generated.tokenHash(),
+                        credentialVersion,
+                        deviceName,
+                        now,
+                        expiresAt
+                );
+
+        challengeRepository.saveAndFlush(challenge);
+
+        return new SessionSelectionRequired(
+                generated.tokenValue(),
+                now,
+                expiresAt
+        );
+    }
+
+
+    private void invalidateActiveSelectionChallenge(
+            UUID identityId,
+            Instant now
+    ) {
+
+        challengeRepository
+                .findActiveByIdentityIdForUpdate(identityId)
+                .ifPresent(challenge -> {
+
+                    if (challenge.isExpiredAt(now)) {
+
+                        challenge.expire(now);
+
+                    } else {
+
+                        challenge.revoke(now);
+                    }
+                });
+
+        // Release the unique active challenge constraint.
+        challengeRepository.flush();
+    }
+
+    // ========================================================
+    // VALIDATION HELPERS
+    // ========================================================
+
+    private String normalizeDeviceName(String deviceName) {
+
+        if (deviceName == null) {
+
+            return null;
+        }
+
+        String normalized = deviceName.strip();
+
+        if (normalized.isBlank()
+                || normalized.length() > 150
+                || normalized.codePoints()
+                .anyMatch(Character::isISOControl)) {
+
+            throw new AveraException(
+                    AveraException.Kind.BAD_REQUEST,
+                    "INVALID_DEVICE_NAME",
+                    "Invalid device name."
+            );
+        }
+
+        return normalized;
+    }
+
+
+    Instant currentTime() {
+
+        return clock.instant()
+                .truncatedTo(ChronoUnit.MICROS);
+    }
+
+
+    private AveraException invalidAuthentication() {
+
+        return new AveraException(
+                AveraException.Kind.UNAUTHORIZED,
+                "INVALID_CREDENTIALS",
+                "Invalid authentication credentials."
+        );
+    }
+}
+
+==================================================
+FILE: C:\Users\Rajnikant Kumar\OneDrive\Documents\avera-backend\src\main\java\com\avera\auth\internal\session\SessionCreationStatus.java
+==================================================
+package com.avera.auth.internal.session;
+
+public enum SessionCreationStatus {
+
+    SESSION_CREATED,
+
+    SESSION_LIMIT_REACHED
+}
+
+==================================================
+FILE: C:\Users\Rajnikant Kumar\OneDrive\Documents\avera-backend\src\main\java\com\avera\auth\internal\session\SessionLogoutService.java
+==================================================
+package com.avera.auth.internal.session;
+
+import com.avera.auth.internal.entity.AuthIdentity;
+import com.avera.auth.internal.entity.AuthSession;
+import com.avera.auth.internal.entity.SessionRevocationReason;
+
+import com.avera.auth.internal.repository.AuthIdentityRepository;
+import com.avera.auth.internal.repository.AuthSessionRepository;
+
+import com.avera.common.api.AveraException;
+
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
+
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+
+import java.util.Objects;
+import java.util.UUID;
+
+@Service
+@Transactional(isolation = Isolation.READ_COMMITTED)
+public class SessionLogoutService {
+
+    private final AuthIdentityRepository identityRepository;
+
+    private final AuthSessionRepository sessionRepository;
+
+    private final SessionRevocationService revocationService;
+
+    private final EntityManager entityManager;
+
+    private final Clock clock;
+
+
+    public SessionLogoutService(
+            AuthIdentityRepository identityRepository,
+            AuthSessionRepository sessionRepository,
+            SessionRevocationService revocationService,
+            EntityManager entityManager,
+            @Qualifier("otpClock") Clock clock
+    ) {
+
+        this.identityRepository = identityRepository;
+        this.sessionRepository = sessionRepository;
+        this.revocationService = revocationService;
+        this.entityManager = entityManager;
+        this.clock = clock;
+    }
+
+
+    // ========================================================
+    // CURRENT DEVICE LOGOUT
+    // ========================================================
+
+    public SessionRevocationResult logout(
+            UUID identityId,
+            UUID sessionId
+    ) {
+
+        Objects.requireNonNull(identityId);
+        Objects.requireNonNull(sessionId);
+
+        return revocationService.revokeSession(
+                identityId,
+                sessionId,
+                SessionRevocationReason.LOGOUT
+        );
+    }
+
+
+    // ========================================================
+    // STAFF LOGOUT FROM ALL DEVICES
+    // ========================================================
+
+    public SessionRevocationResult logoutAll(
+            UUID identityId,
+            UUID currentSessionId
+    ) {
+
+        Objects.requireNonNull(identityId);
+        Objects.requireNonNull(currentSessionId);
+
+        AuthIdentity identity =
+                identityRepository
+                        .findByIdForUpdate(identityId)
+                        .orElseThrow(this::invalidSession);
+
+        entityManager.refresh(
+                identity,
+                LockModeType.PESSIMISTIC_WRITE
+        );
+
+        if (!identity.isActive()) {
+
+            throw invalidSession();
+        }
+
+        if (!identity.isStaff()) {
+
+            throw new AveraException(
+                    AveraException.Kind.FORBIDDEN,
+                    "STAFF_LOGOUT_ALL_REQUIRED",
+                    "Logout from all devices is available to staff."
+            );
+        }
+
+        AuthSession currentSession =
+                sessionRepository
+                        .findByIdForUpdate(currentSessionId)
+                        .orElseThrow(this::invalidSession);
+
+        entityManager.refresh(
+                currentSession,
+                LockModeType.PESSIMISTIC_WRITE
+        );
+
+        Instant now =
+                clock.instant()
+                        .truncatedTo(ChronoUnit.MICROS);
+
+        if (!currentSession.getIdentityId().equals(identityId)
+                || currentSession.getIdentityType()
+                != identity.getIdentityType()
+                || !currentSession.isUsableAt(now)) {
+
+            throw invalidSession();
+        }
+
+        return revocationService.revokeAllSessions(
+                identityId,
+                SessionRevocationReason.LOGOUT_ALL
+        );
+    }
+
+
+    private AveraException invalidSession() {
+
+        return new AveraException(
+                AveraException.Kind.UNAUTHORIZED,
+                "INVALID_SESSION",
+                "Invalid or expired session."
+        );
+    }
+}
+
+==================================================
+FILE: C:\Users\Rajnikant Kumar\OneDrive\Documents\avera-backend\src\main\java\com\avera\auth\internal\session\SessionProperties.java
+==================================================
+package com.avera.auth.internal.session;
+
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.AssertTrue;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotNull;
+
+import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.validation.annotation.Validated;
+
+import java.time.Duration;
+
+@Validated
+@ConfigurationProperties(prefix = "avera.auth.session")
+public record SessionProperties(
+
+        @NotNull
+        @Valid
+        SessionPolicy customer,
+
+        @NotNull
+        @Valid
+        SessionPolicy staff,
+
+        @NotNull
+        Duration selectionChallengeValidity
+
+) {
+
+    public record SessionPolicy(
+
+            @Min(1)
+            @Max(2)
+            int maxActiveSessions,
+
+            @NotNull
+            Duration idleTimeout,
+
+            @NotNull
+            Duration absoluteTimeout
+
+    ) {
+
+        @AssertTrue(message = "Invalid session timeout configuration.")
+        public boolean isTimeoutConfigurationValid() {
+
+            if (idleTimeout == null || absoluteTimeout == null) {
+
+                return false;
+            }
+
+            return !idleTimeout.isZero()
+                    && !idleTimeout.isNegative()
+                    && !absoluteTimeout.isZero()
+                    && !absoluteTimeout.isNegative()
+                    && idleTimeout.compareTo(absoluteTimeout) <= 0;
+        }
+    }
+
+
+    @AssertTrue(message = "Customer session limit must be one.")
+    public boolean isCustomerSessionLimitValid() {
+
+        return customer != null
+                && customer.maxActiveSessions() == 1;
+    }
+
+
+    @AssertTrue(message = "Staff session limit must be two.")
+    public boolean isStaffSessionLimitValid() {
+
+        return staff != null
+                && staff.maxActiveSessions() == 2;
+    }
+
+
+    @AssertTrue(message = "Invalid session selection challenge validity.")
+    public boolean isSelectionChallengeValidityValid() {
+
+        return selectionChallengeValidity != null
+                && !selectionChallengeValidity.isZero()
+                && !selectionChallengeValidity.isNegative()
+                && selectionChallengeValidity.compareTo(
+                Duration.ofMinutes(5)
+        ) <= 0;
+    }
+}
+
+==================================================
+FILE: C:\Users\Rajnikant Kumar\OneDrive\Documents\avera-backend\src\main\java\com\avera\auth\internal\session\SessionRevocationResult.java
+==================================================
+package com.avera.auth.internal.session;
+
+import java.util.Objects;
+import java.util.UUID;
+
+public record SessionRevocationResult(
+
+        UUID identityId,
+
+        int revokedSessions,
+
+        int revokedRefreshTokens,
+
+        int revokedSelectionChallenges
+
+) {
+
+    public SessionRevocationResult {
+
+        Objects.requireNonNull(identityId);
+
+        if (revokedSessions < 0
+                || revokedRefreshTokens < 0
+                || revokedSelectionChallenges < 0) {
+
+            throw new IllegalArgumentException(
+                    "Revocation counts cannot be negative."
+            );
+        }
+    }
+
+
+    public boolean hasChanges() {
+
+        return revokedSessions > 0
+                || revokedRefreshTokens > 0
+                || revokedSelectionChallenges > 0;
+    }
+
+
+    public static SessionRevocationResult unchanged(
+            UUID identityId
+    ) {
+
+        return new SessionRevocationResult(
+                identityId,
+                0,
+                0,
+                0
+        );
+    }
+}
+
+==================================================
+FILE: C:\Users\Rajnikant Kumar\OneDrive\Documents\avera-backend\src\main\java\com\avera\auth\internal\session\SessionRevocationService.java
+==================================================
+package com.avera.auth.internal.session;
+
+import com.avera.auth.internal.entity.AuthIdentity;
+import com.avera.auth.internal.entity.AuthSession;
+import com.avera.auth.internal.entity.RefreshToken;
+import com.avera.auth.internal.entity.SessionSelectionChallenge;
+import com.avera.auth.internal.entity.SessionStatus;
+import com.avera.auth.internal.entity.SessionRevocationReason;
+
+import com.avera.auth.internal.repository.AuthIdentityRepository;
+import com.avera.auth.internal.repository.AuthSessionRepository;
+import com.avera.auth.internal.repository.RefreshTokenRepository;
+import com.avera.auth.internal.repository.SessionSelectionChallengeRepository;
+
+import com.avera.common.api.AveraException;
+
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
+
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+
+import java.util.List;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.UUID;
+
+@Service
+@Transactional(propagation = Propagation.MANDATORY)
+public class SessionRevocationService {
+
+    private final AuthIdentityRepository identityRepository;
+
+    private final AuthSessionRepository sessionRepository;
+
+    private final RefreshTokenRepository refreshTokenRepository;
+
+    private final SessionSelectionChallengeRepository challengeRepository;
+
+    private final EntityManager entityManager;
+
+    private final Clock clock;
+
+
+    public SessionRevocationService(
+            AuthIdentityRepository identityRepository,
+            AuthSessionRepository sessionRepository,
+            RefreshTokenRepository refreshTokenRepository,
+            SessionSelectionChallengeRepository challengeRepository,
+            EntityManager entityManager,
+            @Qualifier("otpClock") Clock clock
+    ) {
+
+        this.identityRepository = identityRepository;
+        this.sessionRepository = sessionRepository;
+        this.refreshTokenRepository = refreshTokenRepository;
+        this.challengeRepository = challengeRepository;
+        this.entityManager = entityManager;
+        this.clock = clock;
+    }
+
+
+    // ========================================================
+    // REVOKE A SINGLE SESSION
+    // ========================================================
+
+    public SessionRevocationResult revokeSession(
+            UUID identityId,
+            UUID sessionId,
+            SessionRevocationReason reason
+    ) {
+
+        Objects.requireNonNull(identityId);
+        Objects.requireNonNull(sessionId);
+        Objects.requireNonNull(reason);
+
+        lockIdentity(identityId);
+
+        Optional<AuthSession> optionalSession =
+                sessionRepository.findByIdForUpdate(sessionId);
+
+        if (optionalSession.isEmpty()) {
+
+            return SessionRevocationResult.unchanged(
+                    identityId
+            );
+        }
+
+        AuthSession session = optionalSession.get();
+
+        entityManager.refresh(
+                session,
+                LockModeType.PESSIMISTIC_WRITE
+        );
+
+        if (!session.getIdentityId().equals(identityId)) {
+
+            return SessionRevocationResult.unchanged(
+                    identityId
+            );
+        }
+
+        Instant now = currentTime();
+
+        int revokedSessions =
+                revokeSessionEntity(session, reason, now);
+
+        int revokedTokens =
+                revokeActiveRefreshToken(
+                        session.getId(),
+                        now
+                );
+
+        entityManager.flush();
+
+        return new SessionRevocationResult(
+                identityId,
+                revokedSessions,
+                revokedTokens,
+                0
+        );
+    }
+
+
+    // ========================================================
+    // REVOKE ALL SESSIONS AND SELECTION CHALLENGES
+    // ========================================================
+
+    public SessionRevocationResult revokeAllSessions(
+            UUID identityId,
+            SessionRevocationReason reason
+    ) {
+
+        Objects.requireNonNull(identityId);
+        Objects.requireNonNull(reason);
+
+        lockIdentity(identityId);
+
+        List<AuthSession> sessions =
+                sessionRepository
+                        .findByIdentityAndStatusForUpdate(
+                                identityId,
+                                SessionStatus.ACTIVE
+                        );
+
+        Instant now = currentTime();
+
+        int revokedSessions = 0;
+
+        int revokedTokens = 0;
+
+        for (AuthSession session : sessions) {
+
+            entityManager.refresh(
+                    session,
+                    LockModeType.PESSIMISTIC_WRITE
+            );
+
+            revokedSessions += revokeSessionEntity(
+                    session,
+                    reason,
+                    now
+            );
+
+            revokedTokens += revokeActiveRefreshToken(
+                    session.getId(),
+                    now
+            );
+        }
+
+        int revokedChallenges =
+                revokeSelectionChallenge(
+                        identityId,
+                        now
+                );
+
+        entityManager.flush();
+
+        return new SessionRevocationResult(
+                identityId,
+                revokedSessions,
+                revokedTokens,
+                revokedChallenges
+        );
+    }
+
+
+    // ========================================================
+    // SESSION ENTITY REVOCATION
+    // ========================================================
+
+    private int revokeSessionEntity(
+            AuthSession session,
+            SessionRevocationReason reason,
+            Instant now
+    ) {
+
+        if (!session.isActive()) {
+
+            return 0;
+        }
+
+        session.revoke(reason, now);
+
+        return 1;
+    }
+
+
+    // ========================================================
+    // ACTIVE REFRESH TOKEN REVOCATION
+    // ========================================================
+
+    private int revokeActiveRefreshToken(
+            UUID sessionId,
+            Instant now
+    ) {
+
+        Optional<RefreshToken> optionalToken =
+                refreshTokenRepository
+                        .findActiveBySessionIdForUpdate(
+                                sessionId
+                        );
+
+        if (optionalToken.isEmpty()) {
+
+            return 0;
+        }
+
+        RefreshToken token = optionalToken.get();
+
+        entityManager.refresh(
+                token,
+                LockModeType.PESSIMISTIC_WRITE
+        );
+
+        if (!token.isActive()) {
+
+            return 0;
+        }
+
+        token.revoke(now);
+
+        return 1;
+    }
+
+
+    // ========================================================
+    // SESSION SELECTION CHALLENGE REVOCATION
+    // ========================================================
+
+    private int revokeSelectionChallenge(
+            UUID identityId,
+            Instant now
+    ) {
+
+        Optional<SessionSelectionChallenge> optionalChallenge =
+                challengeRepository
+                        .findActiveByIdentityIdForUpdate(
+                                identityId
+                        );
+
+        if (optionalChallenge.isEmpty()) {
+
+            return 0;
+        }
+
+        SessionSelectionChallenge challenge =
+                optionalChallenge.get();
+
+        entityManager.refresh(
+                challenge,
+                LockModeType.PESSIMISTIC_WRITE
+        );
+
+        if (!challenge.isActive()) {
+
+            return 0;
+        }
+
+        challenge.revoke(now);
+
+        return 1;
+    }
+
+
+    // ========================================================
+    // IDENTITY LOCKING
+    // ========================================================
+
+    private AuthIdentity lockIdentity(UUID identityId) {
+
+        // Do not refresh this entity here.
+        // The calling transaction may have already changed
+        // its account status or other security-related fields.
+
+        return identityRepository
+                .findByIdForUpdate(identityId)
+                .orElseThrow(() ->
+                        new AveraException(
+                                AveraException.Kind.NOT_FOUND,
+                                "IDENTITY_NOT_FOUND",
+                                "Identity not found."
+                        )
+                );
+    }
+
+
+    private Instant currentTime() {
+
+        return clock.instant()
+                .truncatedTo(ChronoUnit.MICROS);
+    }
+}
+
+==================================================
+FILE: C:\Users\Rajnikant Kumar\OneDrive\Documents\avera-backend\src\main\java\com\avera\auth\internal\session\SessionSelectionRequired.java
+==================================================
+package com.avera.auth.internal.session;
+
+import java.time.Instant;
+import java.util.Objects;
+
+public record SessionSelectionRequired(
+
+        String sessionManagementToken,
+
+        Instant issuedAt,
+
+        Instant expiresAt
+
+) {
+
+    public SessionSelectionRequired {
+
+        Objects.requireNonNull(sessionManagementToken);
+        Objects.requireNonNull(issuedAt);
+        Objects.requireNonNull(expiresAt);
+
+        if (!sessionManagementToken.startsWith("avst_")
+                || sessionManagementToken.length() != 48) {
+
+            throw new IllegalArgumentException(
+                    "Invalid session management token."
+            );
+        }
+
+        if (!expiresAt.isAfter(issuedAt)) {
+
+            throw new IllegalArgumentException(
+                    "Invalid challenge expiration."
+            );
+        }
+    }
+
+
+    public long expiresInSeconds() {
+
+        return expiresAt.getEpochSecond()
+                - issuedAt.getEpochSecond();
+    }
+
+
+    @Override
+    public String toString() {
+
+        return "SessionSelectionRequired["
+
+                + "sessionManagementToken=[REDACTED]"
+
+                + ", issuedAt=" + issuedAt
+
+                + ", expiresAt=" + expiresAt
+
+                + "]";
+    }
+}
+
+==================================================
+FILE: C:\Users\Rajnikant Kumar\OneDrive\Documents\avera-backend\src\main\java\com\avera\auth\internal\session\SessionSelectionService.java
+==================================================
+package com.avera.auth.internal.session;
+
+import com.avera.auth.api.IdentityType;
+
+import com.avera.auth.internal.entity.AuthIdentity;
+import com.avera.auth.internal.entity.AuthSession;
+import com.avera.auth.internal.entity.PasswordCredential;
+import com.avera.auth.internal.entity.SessionRevocationReason;
+import com.avera.auth.internal.entity.SessionSelectionChallenge;
+
+import com.avera.auth.internal.repository.AuthIdentityRepository;
+import com.avera.auth.internal.repository.AuthSessionRepository;
+import com.avera.auth.internal.repository.PasswordCredentialRepository;
+import com.avera.auth.internal.repository.SessionSelectionChallengeRepository;
+
+import com.avera.common.api.AveraException;
+
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
+
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.UUID;
+
+@Service
+@Transactional(isolation = Isolation.READ_COMMITTED)
+public class SessionSelectionService {
+
+    private final AuthIdentityRepository identityRepository;
+
+    private final PasswordCredentialRepository credentialRepository;
+
+    private final AuthSessionRepository sessionRepository;
+
+    private final SessionSelectionChallengeRepository challengeRepository;
+
+    private final SessionTokenService tokenService;
+
+    private final SessionCreationService sessionCreationService;
+
+    private final SessionProperties properties;
+
+    private final EntityManager entityManager;
+
+
+    public SessionSelectionService(
+            AuthIdentityRepository identityRepository,
+            PasswordCredentialRepository credentialRepository,
+            AuthSessionRepository sessionRepository,
+            SessionSelectionChallengeRepository challengeRepository,
+            SessionTokenService tokenService,
+            SessionCreationService sessionCreationService,
+            SessionProperties properties,
+            EntityManager entityManager
+    ) {
+
+        this.identityRepository = identityRepository;
+        this.credentialRepository = credentialRepository;
+        this.sessionRepository = sessionRepository;
+        this.challengeRepository = challengeRepository;
+        this.tokenService = tokenService;
+        this.sessionCreationService = sessionCreationService;
+        this.properties = properties;
+        this.entityManager = entityManager;
+    }
+
+
+    // ========================================================
+    // COMPLETE SESSION SELECTION
+    // ========================================================
+
+    public CreatedSession completeSelection(
+            String sessionManagementToken,
+            UUID selectedSessionId
+    ) {
+
+        if (selectedSessionId == null) {
+
+            throw new AveraException(
+                    AveraException.Kind.BAD_REQUEST,
+                    "SESSION_SELECTION_REQUIRED",
+                    "A session must be selected."
+            );
+        }
+
+        ChallengeRoute route =
+                resolveChallengeRoute(sessionManagementToken);
+
+        AuthIdentity identity =
+                lockEligibleStaffIdentity(route.identityId());
+
+        PasswordCredential credential =
+                lockEligibleCredential(identity.getId());
+
+        Instant now =
+                sessionCreationService.currentTime();
+
+        List<AuthSession> usableSessions =
+                sessionCreationService.loadUsableSessions(
+                        identity.getId(),
+                        now
+                );
+
+        SessionSelectionChallenge challenge =
+                lockChallenge(route);
+
+        validateChallenge(
+                challenge,
+                credential,
+                now
+        );
+
+        AuthSession selectedSession =
+                usableSessions.stream()
+                        .filter(session ->
+                                session.getId()
+                                        .equals(selectedSessionId)
+                        )
+                        .findFirst()
+                        .orElseThrow(this::invalidSelectedSession);
+
+        int replacementSlot =
+                selectedSession.getSessionSlot();
+
+        // Consume the challenge before replacement.
+        challenge.consume(
+                now,
+                credential.getCredentialVersion()
+        );
+
+        // Revoke only the session explicitly selected by staff.
+        sessionCreationService.revokeSession(
+                selectedSession,
+                SessionRevocationReason.SESSION_REPLACED,
+                now
+        );
+
+        // Release the selected active slot before insertion.
+        sessionRepository.flush();
+
+        return sessionCreationService.createSession(
+                identity,
+                replacementSlot,
+                challenge.getDeviceName(),
+                properties.staff(),
+                now
+        );
+    }
+
+
+    // ========================================================
+    // CANCEL SESSION SELECTION
+    // ========================================================
+
+    public void cancelSelection(
+            String sessionManagementToken
+    ) {
+
+        ChallengeRoute route =
+                resolveChallengeRoute(sessionManagementToken);
+
+        AuthIdentity identity =
+                lockEligibleStaffIdentity(route.identityId());
+
+        PasswordCredential credential =
+                lockEligibleCredential(identity.getId());
+
+        SessionSelectionChallenge challenge =
+                lockChallenge(route);
+
+        Instant now =
+                sessionCreationService.currentTime();
+
+        validateChallenge(
+                challenge,
+                credential,
+                now
+        );
+
+        challenge.revoke(now);
+
+        challengeRepository.flush();
+    }
+
+
+    // ========================================================
+    // INITIAL TOKEN LOOKUP
+    // ========================================================
+
+    private ChallengeRoute resolveChallengeRoute(
+            String sessionManagementToken
+    ) {
+
+        byte[] tokenHash =
+                tokenService.hashSessionSelectionToken(
+                        sessionManagementToken
+                ).orElseThrow(this::invalidChallenge);
+
+        SessionSelectionChallenge challenge =
+                challengeRepository
+                        .findByTokenHash(tokenHash)
+                        .orElseThrow(this::invalidChallenge);
+
+        ChallengeRoute route =
+                new ChallengeRoute(
+                        challenge.getId(),
+                        challenge.getIdentityId()
+                );
+
+        // The initial lookup is used only to determine routing.
+        // Detach it so its state cannot be reused after waiting
+        // for the identity lock.
+        entityManager.detach(challenge);
+
+        return route;
+    }
+
+
+    // ========================================================
+    // IDENTITY AND CREDENTIAL LOCKING
+    // ========================================================
+
+    private AuthIdentity lockEligibleStaffIdentity(
+            UUID identityId
+    ) {
+
+        AuthIdentity identity =
+                identityRepository
+                        .findByIdForUpdate(identityId)
+                        .orElseThrow(this::invalidChallenge);
+
+        entityManager.refresh(
+                identity,
+                LockModeType.PESSIMISTIC_WRITE
+        );
+
+        if (!identity.isActive()
+                || identity.getIdentityType()
+                != IdentityType.STAFF) {
+
+            throw invalidChallenge();
+        }
+
+        return identity;
+    }
+
+
+    private PasswordCredential lockEligibleCredential(
+            UUID identityId
+    ) {
+
+        PasswordCredential credential =
+                credentialRepository
+                        .findByIdentityForUpdate(identityId)
+                        .orElseThrow(this::invalidChallenge);
+
+        entityManager.refresh(
+                credential,
+                LockModeType.PESSIMISTIC_WRITE
+        );
+
+        if (credential.isMustChangePassword()) {
+
+            throw invalidChallenge();
+        }
+
+        return credential;
+    }
+
+
+    private SessionSelectionChallenge lockChallenge(
+            ChallengeRoute route
+    ) {
+
+        SessionSelectionChallenge challenge =
+                challengeRepository
+                        .findByIdForUpdate(route.challengeId())
+                        .orElseThrow(this::invalidChallenge);
+
+        entityManager.refresh(
+                challenge,
+                LockModeType.PESSIMISTIC_WRITE
+        );
+
+        if (!challenge.getIdentityId()
+                .equals(route.identityId())) {
+
+            throw invalidChallenge();
+        }
+
+        return challenge;
+    }
+
+
+    // ========================================================
+    // CHALLENGE VALIDATION
+    // ========================================================
+
+    private void validateChallenge(
+            SessionSelectionChallenge challenge,
+            PasswordCredential credential,
+            Instant now
+    ) {
+
+        if (!challenge.isUsableAt(
+                now,
+                credential.getCredentialVersion()
+        )) {
+
+            throw invalidChallenge();
+        }
+    }
+
+
+    // ========================================================
+    // ERROR HANDLING
+    // ========================================================
+
+    private AveraException invalidChallenge() {
+
+        return new AveraException(
+                AveraException.Kind.UNAUTHORIZED,
+                "INVALID_SESSION_SELECTION_TOKEN",
+                "Invalid or expired session selection token."
+        );
+    }
+
+
+    private AveraException invalidSelectedSession() {
+
+        return new AveraException(
+                AveraException.Kind.CONFLICT,
+                "SESSION_SELECTION_UNAVAILABLE",
+                "The selected session is no longer available."
+        );
+    }
+
+
+    private record ChallengeRoute(
+            UUID challengeId,
+            UUID identityId
+    ) {
+    }
+}
+
+==================================================
+FILE: C:\Users\Rajnikant Kumar\OneDrive\Documents\avera-backend\src\main\java\com\avera\auth\internal\session\SessionTokenPurpose.java
+==================================================
+package com.avera.auth.internal.session;
+
+public enum SessionTokenPurpose {
+
+    REFRESH("avrt_"),
+
+    SESSION_SELECTION("avst_");
+
+
+    private final String prefix;
+
+
+    SessionTokenPurpose(String prefix) {
+
+        this.prefix = prefix;
+    }
+
+
+    public String getPrefix() {
+
+        return prefix;
+    }
+}
+
+==================================================
+FILE: C:\Users\Rajnikant Kumar\OneDrive\Documents\avera-backend\src\main\java\com\avera\auth\internal\session\SessionTokenService.java
+==================================================
+package com.avera.auth.internal.session;
+
+import org.springframework.stereotype.Service;
+
+import java.nio.charset.StandardCharsets;
+
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.security.SecureRandom;
+
+import java.util.Arrays;
+import java.util.Base64;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.regex.Pattern;
+
+@Service
+public class SessionTokenService {
+
+    private static final int RANDOM_BYTE_LENGTH = 32;
+
+    private static final int TOKEN_LENGTH = 48;
+
+    private static final int ENCODED_SECRET_LENGTH = 43;
+
+
+    private static final Pattern SECRET_PATTERN =
+            Pattern.compile("[A-Za-z0-9_-]{43}");
+
+
+    private static final Base64.Encoder ENCODER =
+            Base64.getUrlEncoder().withoutPadding();
+
+
+    private static final Base64.Decoder DECODER =
+            Base64.getUrlDecoder();
+
+
+    private final SecureRandom secureRandom =
+            new SecureRandom();
+
+
+    // ========================================================
+    // TOKEN GENERATION
+    // ========================================================
+
+    public GeneratedSessionToken generateRefreshToken() {
+
+        return generate(SessionTokenPurpose.REFRESH);
+    }
+
+
+    public GeneratedSessionToken generateSessionSelectionToken() {
+
+        return generate(SessionTokenPurpose.SESSION_SELECTION);
+    }
+
+
+    private GeneratedSessionToken generate(
+            SessionTokenPurpose purpose
+    ) {
+
+        byte[] randomBytes =
+                new byte[RANDOM_BYTE_LENGTH];
+
+        try {
+
+            secureRandom.nextBytes(randomBytes);
+
+            String encodedSecret =
+                    ENCODER.encodeToString(randomBytes);
+
+            String tokenValue =
+                    purpose.getPrefix() + encodedSecret;
+
+            byte[] tokenHash = sha256(tokenValue);
+
+            return new GeneratedSessionToken(
+                    purpose,
+                    tokenValue,
+                    tokenHash
+            );
+
+        } finally {
+
+            Arrays.fill(randomBytes, (byte) 0);
+        }
+    }
+
+
+    // ========================================================
+    // TOKEN VALIDATION AND HASHING
+    // ========================================================
+
+    public Optional<byte[]> hashRefreshToken(
+            String tokenValue
+    ) {
+
+        return hashIfValid(
+                tokenValue,
+                SessionTokenPurpose.REFRESH
+        );
+    }
+
+
+    public Optional<byte[]> hashSessionSelectionToken(
+            String tokenValue
+    ) {
+
+        return hashIfValid(
+                tokenValue,
+                SessionTokenPurpose.SESSION_SELECTION
+        );
+    }
+
+
+    private Optional<byte[]> hashIfValid(
+            String tokenValue,
+            SessionTokenPurpose purpose
+    ) {
+
+        if (!isValidFormat(tokenValue, purpose)) {
+
+            return Optional.empty();
+        }
+
+        return Optional.of(sha256(tokenValue));
+    }
+
+
+    // ========================================================
+    // STRICT FORMAT VALIDATION
+    // ========================================================
+
+    public boolean isValidFormat(
+            String tokenValue,
+            SessionTokenPurpose purpose
+    ) {
+
+        Objects.requireNonNull(purpose);
+
+        if (tokenValue == null
+                || tokenValue.length() != TOKEN_LENGTH
+                || !tokenValue.startsWith(purpose.getPrefix())) {
+
+            return false;
+        }
+
+        String encodedSecret =
+                tokenValue.substring(
+                        purpose.getPrefix().length()
+                );
+
+        if (encodedSecret.length() != ENCODED_SECRET_LENGTH
+                || !SECRET_PATTERN.matcher(encodedSecret).matches()) {
+
+            return false;
+        }
+
+        byte[] decodedSecret = null;
+
+        try {
+
+            decodedSecret = DECODER.decode(encodedSecret);
+
+            if (decodedSecret.length != RANDOM_BYTE_LENGTH) {
+
+                return false;
+            }
+
+            // Reject non-canonical Base64 representations.
+
+            String canonicalSecret =
+                    ENCODER.encodeToString(decodedSecret);
+
+            return canonicalSecret.equals(encodedSecret);
+
+        } catch (IllegalArgumentException ex) {
+
+            return false;
+
+        } finally {
+
+            if (decodedSecret != null) {
+
+                Arrays.fill(decodedSecret, (byte) 0);
+            }
+        }
+    }
+
+
+    // ========================================================
+    // SHA-256 HASHING
+    // ========================================================
+
+    private byte[] sha256(String tokenValue) {
+
+        byte[] tokenBytes =
+                tokenValue.getBytes(StandardCharsets.US_ASCII);
+
+        try {
+
+            MessageDigest digest =
+                    MessageDigest.getInstance("SHA-256");
+
+            return digest.digest(tokenBytes);
+
+        } catch (NoSuchAlgorithmException ex) {
+
+            throw new IllegalStateException(
+                    "SHA-256 is unavailable.",
+                    ex
+            );
+
+        } finally {
+
+            Arrays.fill(tokenBytes, (byte) 0);
+        }
+    }
+}
+
+==================================================
+FILE: C:\Users\Rajnikant Kumar\OneDrive\Documents\avera-backend\src\main\java\com\avera\common\internal\security\SecurityConfig.java
+==================================================
+package com.avera.common.internal.security;
+
+import jakarta.servlet.DispatcherType;
+
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.core.convert.converter.Converter;
+import org.springframework.core.env.Environment;
+import org.springframework.core.env.Profiles;
+import org.springframework.http.HttpMethod;
+
+import org.springframework.security.authentication.AbstractAuthenticationToken;
+import org.springframework.security.authorization.AuthorizationManagers;
+import org.springframework.security.authorization.AuthorityAuthorizationManager;
+
+import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
+import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
+import org.springframework.security.config.http.SessionCreationPolicy;
+
+import org.springframework.security.core.userdetails.UserDetailsService;
+
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
+
+import org.springframework.security.provisioning.InMemoryUserDetailsManager;
+
+import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.access.intercept.RequestAuthorizationContext;
+
+@Configuration(proxyBeanMethods = false)
+@EnableWebSecurity
+public class SecurityConfig {
+
+    private final SecurityErrorHandler securityErrorHandler;
+
+
+    public SecurityConfig(
+            SecurityErrorHandler securityErrorHandler
+    ) {
+
+        this.securityErrorHandler = securityErrorHandler;
+    }
+
+
+    @Bean
+    SecurityFilterChain securityFilterChain(
+
+            HttpSecurity http,
+
+            Environment environment,
+
+            @Qualifier("jwtDecoder")
+            ObjectProvider<JwtDecoder> jwtDecoderProvider,
+
+            @Qualifier("averaJwtAuthenticationConverter")
+            ObjectProvider<Converter<Jwt, AbstractAuthenticationToken>>
+                    jwtConverterProvider
+
+    ) throws Exception {
+
+
+        boolean development =
+                environment.acceptsProfiles(
+                        Profiles.of("dev & !prod")
+                );
+
+
+        boolean localJwtEnabled =
+                environment.acceptsProfiles(
+                        Profiles.of("(dev | test) & !prod")
+                );
+
+
+        boolean localOtpEndpointsEnabled =
+                localJwtEnabled
+
+                        && environment.getProperty(
+
+                        "avera.auth.otp.http-enabled",
+
+                        Boolean.class,
+
+                        false
+                );
+
+
+        boolean localStaffEndpointsEnabled =
+                localJwtEnabled
+
+                        && environment.getProperty(
+
+                        "avera.auth.staff-login.http-enabled",
+
+                        Boolean.class,
+
+                        false
+                );
+
+
+        http
+
+                .csrf(AbstractHttpConfigurer::disable)
+
+                .formLogin(AbstractHttpConfigurer::disable)
+
+                .httpBasic(AbstractHttpConfigurer::disable)
+
+                .logout(AbstractHttpConfigurer::disable)
+
+                .requestCache(AbstractHttpConfigurer::disable)
+
+                .sessionManagement(session ->
+
+                        session.sessionCreationPolicy(
+                                SessionCreationPolicy.STATELESS
+                        )
+                )
+
+                .exceptionHandling(exception -> exception
+
+                        .authenticationEntryPoint(
+                                securityErrorHandler
+                        )
+
+                        .accessDeniedHandler(
+                                securityErrorHandler
+                        )
+                )
+
+                .authorizeHttpRequests(authorize -> {
+
+
+                    authorize.dispatcherTypeMatchers(
+                            DispatcherType.ERROR
+                    ).permitAll();
+
+
+                    // Public endpoints.
+
+                    authorize.requestMatchers(
+
+                            HttpMethod.GET,
+
+                            "/api/v1/ping",
+
+                            "/actuator/health"
+
+                    ).permitAll();
+
+
+                    // Development documentation and monitoring.
+
+                    if (development) {
+
+                        authorize.requestMatchers(
+
+                                HttpMethod.GET,
+
+                                "/swagger-ui.html",
+
+                                "/swagger-ui/**",
+
+                                "/v3/api-docs",
+
+                                "/v3/api-docs/**",
+
+                                "/v3/api-docs.yaml",
+
+                                "/actuator/modulith",
+
+                                "/actuator/metrics",
+
+                                "/actuator/metrics/**"
+
+                        ).permitAll();
+                    }
+
+
+                    // Customer OTP authentication.
+
+                    if (localOtpEndpointsEnabled) {
+
+                        authorize.requestMatchers(
+
+                                HttpMethod.POST,
+
+                                "/api/v1/auth/customer/otp/request",
+
+                                "/api/v1/auth/customer/otp/verify"
+
+                        ).permitAll();
+                    }
+
+
+                    // Staff password authentication.
+
+                    if (localStaffEndpointsEnabled) {
+
+                        authorize.requestMatchers(
+
+                                HttpMethod.POST,
+
+                                "/api/v1/auth/staff/login",
+
+                                "/api/v1/auth/staff/password/change"
+
+                        ).permitAll();
+                    }
+
+
+                    // Local JWT authorization verification.
+
+                    if (localJwtEnabled) {
+
+
+                        // Any authenticated identity.
+
+                        authorize.requestMatchers(
+
+                                HttpMethod.GET,
+
+                                "/api/v1/auth/me"
+
+                        ).authenticated();
+
+
+                        // Customer identities only.
+
+                        authorize.requestMatchers(
+
+                                HttpMethod.GET,
+
+                                "/api/v1/auth/verification/customer"
+
+                        ).hasAuthority(
+                                "IDENTITY_CUSTOMER"
+                        );
+
+
+                        // Staff identities only.
+
+                        authorize.requestMatchers(
+
+                                HttpMethod.GET,
+
+                                "/api/v1/auth/verification/staff"
+
+                        ).hasAuthority(
+                                "IDENTITY_STAFF"
+                        );
+
+
+                        // Staff identity AND staff creation permission.
+
+                        authorize.requestMatchers(
+
+                                HttpMethod.GET,
+
+                                "/api/v1/auth/verification/staff-create"
+
+                        ).access(
+
+                                AuthorizationManagers.allOf(
+
+                                        AuthorityAuthorizationManager
+                                                .<RequestAuthorizationContext>hasAuthority(
+                                                        "IDENTITY_STAFF"
+                                                ),
+
+                                        AuthorityAuthorizationManager
+                                                .<RequestAuthorizationContext>hasAuthority(
+                                                        "PERMISSION_STAFF_CREATE"
+                                                )
+                                )
+                        );
+
+
+                        // Customer identity AND profile read permission.
+
+                        authorize.requestMatchers(
+
+                                HttpMethod.GET,
+
+                                "/api/v1/auth/verification/customer-profile"
+
+                        ).access(
+
+                                AuthorizationManagers.allOf(
+
+                                        AuthorityAuthorizationManager
+                                                .<RequestAuthorizationContext>hasAuthority(
+                                                        "IDENTITY_CUSTOMER"
+                                                ),
+
+                                        AuthorityAuthorizationManager
+                                                .<RequestAuthorizationContext>hasAuthority(
+                                                        "PERMISSION_CUSTOMER_PROFILE_READ_SELF"
+                                                )
+                                )
+                        );
+                    }
+
+
+                    // Everything else remains denied.
+
+                    authorize.anyRequest().denyAll();
+                });
+
+
+        // Enable JWT authentication only in dev/test.
+
+        if (localJwtEnabled) {
+
+            http.oauth2ResourceServer(oauth2 -> oauth2
+
+                    .authenticationEntryPoint(
+                            securityErrorHandler
+                    )
+
+                    .accessDeniedHandler(
+                            securityErrorHandler
+                    )
+
+                    .jwt(jwt -> jwt
+
+                            .decoder(
+                                    jwtDecoderProvider.getObject()
+                            )
+
+                            .jwtAuthenticationConverter(
+                                    jwtConverterProvider.getObject()
+                            )
+                    )
+            );
+        }
+
+
+        return http.build();
+    }
+
+
+    @Bean
+    UserDetailsService userDetailsService() {
+
+        return new InMemoryUserDetailsManager();
+    }
+}
+
+==================================================
+FILE: C:\Users\Rajnikant Kumar\OneDrive\Documents\avera-backend\src\main\java\com\avera\customer\internal\controller\CustomerOtpVerificationController.java
+==================================================
+package com.avera.customer.internal.controller;
+
+import com.avera.customer.internal.dto.CustomerLoginResult;
+import com.avera.customer.internal.dto.CustomerOtpVerificationResponse;
+import com.avera.customer.internal.dto.OtpVerifyRequest;
+import com.avera.auth.api.AccessToken;
+import com.avera.auth.api.CustomerAccessTokenIssuer;
+import com.avera.auth.api.CustomerAuthenticationResult;
+import com.avera.customer.internal.service.CustomerLoginService;
+
+import com.avera.common.api.ClientAddressResolver;
+
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.validation.Valid;
+
+import lombok.RequiredArgsConstructor;
+
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.annotation.Profile;
+
+import org.springframework.http.CacheControl;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.net.InetAddress;
+
+@RestController
+@RequestMapping("/api/v1/auth/customer/otp")
+@RequiredArgsConstructor
+@Profile("(dev | test) & !prod")
+@ConditionalOnProperty(
+        prefix = "avera.auth.otp",
+        name = "http-enabled",
+        havingValue = "true"
+)
+public class CustomerOtpVerificationController {
+
+    private final CustomerLoginService customerLoginService;
+
+    private final ClientAddressResolver clientAddressResolver;
+
+    private final CustomerAccessTokenIssuer customerAccessTokenIssuer;
+
+
+    @PostMapping(
+            value = "/verify",
+            consumes = MediaType.APPLICATION_JSON_VALUE,
+            produces = MediaType.APPLICATION_JSON_VALUE
+    )
+    public ResponseEntity<CustomerOtpVerificationResponse> verifyOtp(
+
+            @Valid @RequestBody OtpVerifyRequest request,
+
+            HttpServletRequest servletRequest
+    ) {
+
+        InetAddress clientAddress =
+                clientAddressResolver.requireLoopback(
+                        servletRequest
+                );
+
+
+        CustomerLoginResult result =
+                customerLoginService.login(
+
+                        request.challengeId(),
+
+                        request.otp(),
+
+                        clientAddress
+                );
+
+        CustomerAuthenticationResult authentication =
+                new CustomerAuthenticationResult(
+
+                        result.identityId(),
+
+                        result.newCustomer(),
+
+                        result.authenticatedAt()
+                );
+
+
+        AccessToken accessToken =
+                customerAccessTokenIssuer.issueForCustomer(
+                        authentication
+                );
+
+
+        CustomerOtpVerificationResponse response =
+                new CustomerOtpVerificationResponse(
+
+                        "OTP_VERIFIED",
+
+                        result.newCustomer(),
+
+                        result.profileCompleted(),
+
+                        false,
+
+                        accessToken.tokenValue(),
+
+                        "Bearer",
+
+                        accessToken.expiresInSeconds()
+                );
+
+
+        return ResponseEntity.ok()
+
+                .cacheControl(CacheControl.noStore())
+
+                .body(response);
+
+
+    }
+}
+
+==================================================
+FILE: C:\Users\Rajnikant Kumar\OneDrive\Documents\avera-backend\src\main\java\com\avera\customer\internal\dto\CustomerLoginResult.java
+==================================================
+package com.avera.customer.internal.dto;
+
+import java.time.Instant;
+import java.util.UUID;
+
+public record CustomerLoginResult(
+
+        UUID identityId,
+
+        UUID customerId,
+
+        boolean newCustomer,
+
+        boolean profileCompleted,
+
+        Instant authenticatedAt
+
+) {
+}
+
+==================================================
+FILE: C:\Users\Rajnikant Kumar\OneDrive\Documents\avera-backend\src\main\java\com\avera\customer\internal\dto\OtpVerifyRequest.java
+==================================================
+package com.avera.customer.internal.dto;
+
+import jakarta.validation.constraints.Size;
+
+import java.util.UUID;
+
+public record OtpVerifyRequest(
+
+        UUID challengeId,
+
+        @Size(max = 64)
+        String otp
+
+) {
+
+    @Override
+    public String toString() {
+
+        return "OtpVerifyRequest[sensitiveData=REDACTED]";
+    }
+}
+
+==================================================
+FILE: C:\Users\Rajnikant Kumar\OneDrive\Documents\avera-backend\src\main\java\com\avera\customer\internal\service\CustomerLoginService.java
+==================================================
+package com.avera.customer.internal.service;
+
+import com.avera.auth.api.CustomerAuthentication;
+import com.avera.auth.api.CustomerAuthenticationResult;
+
+import com.avera.customer.internal.dto.CustomerLoginResult;
+import com.avera.customer.internal.entity.CustomerProfile;
+import com.avera.customer.internal.repository.CustomerProfileRepository;
+
+import com.avera.common.api.AveraException;
+
+import lombok.RequiredArgsConstructor;
+
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.net.InetAddress;
+import java.util.UUID;
+
+@Service
+@RequiredArgsConstructor
+public class CustomerLoginService {
+
+    private final CustomerAuthentication customerAuthentication;
+
+    private final CustomerProfileRepository profileRepository;
+
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public CustomerLoginResult login(
+
+            UUID challengeId,
+
+            String otp,
+
+            InetAddress clientAddress
+    ) {
+
+        // 1. Authenticate customer through BE-01.
+
+        CustomerAuthenticationResult authentication =
+                customerAuthentication.authenticate(
+
+                        challengeId,
+
+                        otp,
+
+                        clientAddress
+                );
+
+
+        // 2. Resolve the customer profile.
+
+        CustomerProfile profile;
+
+
+        if (authentication.newCustomer()) {
+
+            profile = createProfile(authentication);
+
+        } else {
+
+            profile = findExistingProfile(
+                    authentication.identityId()
+            );
+        }
+
+
+        // 3. Determine profile completion.
+
+        boolean profileCompleted =
+                isProfileCompleted(profile);
+
+
+        // 4. Return the customer login result.
+
+        return new CustomerLoginResult(
+
+                authentication.identityId(),
+
+                profile.getId(),
+
+                authentication.newCustomer(),
+
+                profileCompleted,
+
+                authentication.authenticatedAt()
+        );
+    }
+
+
+    private CustomerProfile createProfile(
+            CustomerAuthenticationResult authentication
+    ) {
+
+        CustomerProfile profile = CustomerProfile.create(
+
+                authentication.identityId(),
+
+                authentication.authenticatedAt()
+        );
+
+        return profileRepository.saveAndFlush(profile);
+    }
+
+
+    private CustomerProfile findExistingProfile(
+            UUID identityId
+    ) {
+
+        return profileRepository
+                .findByIdentityId(identityId)
+                .orElseThrow(() ->
+
+                        new AveraException(
+
+                                AveraException.Kind
+                                        .SERVICE_UNAVAILABLE,
+
+                                "CUSTOMER_PROFILE_UNAVAILABLE",
+
+                                "Unable to retrieve customer profile."
+                        )
+                );
+    }
+
+
+    private boolean isProfileCompleted(
+            CustomerProfile profile
+    ) {
+
+        return profile.getDisplayName() != null
+
+                && !profile.getDisplayName().isBlank();
+    }
+}

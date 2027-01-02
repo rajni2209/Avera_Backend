@@ -1,111 +1,101 @@
 package com.avera.auth.internal.dto;
 
-import com.avera.auth.api.AccessToken;
+import com.avera.auth.api.SessionTokens;
+import com.avera.auth.internal.session.ActiveSessionView;
+import com.avera.auth.internal.session.SessionCreationResult;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 
-import java.util.Objects;
+import java.util.List;
+import java.util.UUID;
 
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public record StaffLoginResponse(
-
-        StaffAuthenticationStatus status,
-
+        String status,
         boolean mustChangePassword,
-
         boolean sessionIssued,
-
+        UUID sessionId,
         String accessToken,
-
+        String refreshToken,
         String tokenType,
-
-        Long expiresIn
-
+        Long expiresIn,
+        String sessionManagementToken,
+        Integer maximumSessions,
+        Integer activeSessionCount,
+        List<ActiveSessionView> activeSessions
 ) {
 
-    public static StaffLoginResponse from(
-
-            StaffAuthenticationResult result,
-
-            AccessToken accessToken
-    ) {
-
-        Objects.requireNonNull(result, "result");
-
-
-        if (result.requiresPasswordChange()) {
-
-            if (accessToken != null) {
-
-                throw new IllegalArgumentException(
-                        "Access token is not allowed before mandatory password change."
-                );
-            }
-
-
-            return new StaffLoginResponse(
-
-                    result.status(),
-
-                    true,
-
-                    false,
-
-                    null,
-
-                    null,
-
-                    null
-            );
-        }
-
-
-        if (result.status()
-                != StaffAuthenticationStatus.PASSWORD_VERIFIED) {
-
-            throw new IllegalArgumentException(
-                    "Unsupported staff authentication status."
-            );
-        }
-
-
-        Objects.requireNonNull(accessToken, "accessToken");
-
+    public static StaffLoginResponse passwordChangeRequired() {
 
         return new StaffLoginResponse(
-
-                result.status(),
-
+                "PASSWORD_CHANGE_REQUIRED",
+                true,
                 false,
-
-                false,
-
-                accessToken.tokenValue(),
-
-                "Bearer",
-
-                accessToken.expiresInSeconds()
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null
         );
     }
 
+    public static StaffLoginResponse authenticated(
+            SessionTokens tokens
+    ) {
+
+        return new StaffLoginResponse(
+                "PASSWORD_VERIFIED",
+                false,
+                true,
+                tokens.sessionId(),
+                tokens.accessToken(),
+                tokens.refreshToken(),
+                tokens.tokenType(),
+                tokens.expiresIn(),
+                null,
+                null,
+                null,
+                null
+        );
+    }
+
+    public static StaffLoginResponse selectionRequired(
+            SessionCreationResult result
+    ) {
+
+        if (!result.isSessionLimitReached()) {
+            throw new IllegalArgumentException(
+                    "Session selection is not required."
+            );
+        }
+
+        var challenge = result.selectionChallenge();
+
+        return new StaffLoginResponse(
+                "SESSION_LIMIT_REACHED",
+                false,
+                false,
+                null,
+                null,
+                null,
+                null,
+                challenge.expiresInSeconds(),
+                challenge.sessionManagementToken(),
+                2,
+                result.activeSessions().size(),
+                List.copyOf(result.activeSessions())
+        );
+    }
 
     @Override
     public String toString() {
 
-        return "StaffLoginResponse["
-
-                + "status=" + status
-
-                + ", mustChangePassword=" + mustChangePassword
-
+        return "StaffLoginResponse[status=" + status
                 + ", sessionIssued=" + sessionIssued
-
-                + ", accessToken=REDACTED"
-
-                + ", tokenType=" + tokenType
-
-                + ", expiresIn=" + expiresIn
-
-                + "]";
+                + ", tokens=REDACTED]";
     }
 }

@@ -1,6 +1,6 @@
 package com.avera;
 
-import com.avera.auth.api.AccessToken;
+import com.avera.auth.api.SessionTokens;
 import com.avera.auth.api.CustomerAccessTokenIssuer;
 import com.avera.auth.api.CustomerAuthenticationResult;
 import com.avera.auth.internal.otp.OtpRequestReceipt;
@@ -66,17 +66,46 @@ class CustomerOtpControllerIntegrationTest {
     @MockitoBean
     private CustomerAccessTokenIssuer customerAccessTokenIssuer;
 
-    private static final String TEST_TOKEN = "mock-access-token";
+    private static final String TEST_TOKEN =
+            "mock-access-token";
 
-    private CustomerAuthenticationResult authenticationFor(CustomerLoginResult result) {
-        return new CustomerAuthenticationResult(result.identityId(),
-                result.newCustomer(), result.authenticatedAt());
+    private static final String TEST_REFRESH_TOKEN =
+            "avrt_" + "a".repeat(43);
+
+    private static final UUID TEST_SESSION_ID =
+            UUID.randomUUID();
+
+
+    private CustomerAuthenticationResult authenticationFor(
+            CustomerLoginResult result
+    ) {
+
+        return new CustomerAuthenticationResult(
+                result.identityId(),
+                result.newCustomer(),
+                result.authenticatedAt()
+        );
     }
 
+
     private void stubToken(CustomerLoginResult result) {
+
         Instant now = Instant.now();
-        when(customerAccessTokenIssuer.issueForCustomer(authenticationFor(result)))
-                .thenReturn(new AccessToken(TEST_TOKEN, now, now.plusSeconds(600), 600));
+
+        when(customerAccessTokenIssuer.issueForCustomer(
+                eq(authenticationFor(result)),
+                isNull()
+        )).thenReturn(
+                new SessionTokens(
+                        TEST_SESSION_ID,
+                        TEST_TOKEN,
+                        TEST_REFRESH_TOKEN,
+                        "Bearer",
+                        600L,
+                        now.plusSeconds(3600),
+                        now.plusSeconds(86400)
+                )
+        );
     }
 
 
@@ -286,46 +315,32 @@ class CustomerOtpControllerIntegrationTest {
 
         CustomerLoginResult loginResult =
                 new CustomerLoginResult(
-
                         UUID.randomUUID(),
-
                         UUID.randomUUID(),
-
                         true,
-
                         false,
-
                         Instant.now()
                 );
 
-
         when(customerLoginService.login(
-
                 eq(challengeId),
-
                 eq(OTP),
-
                 any(InetAddress.class)
-
         )).thenReturn(loginResult);
 
         stubToken(loginResult);
 
-
         mockMvc.perform(
-
                         post(VERIFY_URL)
-
                                 .contentType(
                                         MediaType.APPLICATION_JSON
                                 )
-
                                 .content("""
-                                        {
-                                            "challengeId": "%s",
-                                            "otp": "%s"
-                                        }
-                                        """.formatted(
+                                    {
+                                        "challengeId": "%s",
+                                        "otp": "%s"
+                                    }
+                                    """.formatted(
                                         challengeId,
                                         OTP
                                 ))
@@ -343,15 +358,33 @@ class CustomerOtpControllerIntegrationTest {
                         .value(false))
 
                 .andExpect(jsonPath("$.sessionIssued")
-                        .value(false))
+                        .value(true))
 
-                .andExpect(jsonPath("$.accessToken").value(TEST_TOKEN))
-                .andExpect(jsonPath("$.tokenType").value("Bearer"))
-                .andExpect(jsonPath("$.expiresIn").value(600))
-                .andExpect(header().string("Cache-Control", containsString("no-store")))
+                .andExpect(jsonPath("$.sessionId")
+                        .value(TEST_SESSION_ID.toString()))
+
+                .andExpect(jsonPath("$.accessToken")
+                        .value(TEST_TOKEN))
 
                 .andExpect(jsonPath("$.refreshToken")
-                        .doesNotExist())
+                        .value(TEST_REFRESH_TOKEN))
+
+                .andExpect(jsonPath("$.tokenType")
+                        .value("Bearer"))
+
+                .andExpect(jsonPath("$.expiresIn")
+                        .value(600))
+
+                .andExpect(jsonPath("$.idleExpiresAt")
+                        .exists())
+
+                .andExpect(jsonPath("$.absoluteExpiresAt")
+                        .exists())
+
+                .andExpect(header().string(
+                        "Cache-Control",
+                        containsString("no-store")
+                ))
 
                 .andExpect(result ->
                         assertNull(
@@ -360,15 +393,15 @@ class CustomerOtpControllerIntegrationTest {
                         )
                 );
 
-
-        verify(customerAccessTokenIssuer).issueForCustomer(authenticationFor(loginResult));
+        verify(customerAccessTokenIssuer)
+                .issueForCustomer(
+                        authenticationFor(loginResult),
+                        null
+                );
 
         verify(customerLoginService).login(
-
                 eq(challengeId),
-
                 eq(OTP),
-
                 any(InetAddress.class)
         );
     }
@@ -381,52 +414,41 @@ class CustomerOtpControllerIntegrationTest {
 
         CustomerLoginResult loginResult =
                 new CustomerLoginResult(
-
                         UUID.randomUUID(),
-
                         UUID.randomUUID(),
-
                         false,
-
                         true,
-
                         Instant.now()
                 );
 
-
         when(customerLoginService.login(
-
                 eq(challengeId),
-
                 eq(OTP),
-
                 any(InetAddress.class)
-
         )).thenReturn(loginResult);
 
         stubToken(loginResult);
 
-
         mockMvc.perform(
-
                         post(VERIFY_URL)
-
                                 .contentType(
                                         MediaType.APPLICATION_JSON
                                 )
-
                                 .content("""
-                                        {
-                                            "challengeId": "%s",
-                                            "otp": "%s"
-                                        }
-                                        """.formatted(
+                                    {
+                                        "challengeId": "%s",
+                                        "otp": "%s"
+                                    }
+                                    """.formatted(
                                         challengeId,
                                         OTP
                                 ))
                 )
 
                 .andExpect(status().isOk())
+
+                .andExpect(jsonPath("$.status")
+                        .value("OTP_VERIFIED"))
 
                 .andExpect(jsonPath("$.newCustomer")
                         .value(false))
@@ -435,15 +457,39 @@ class CustomerOtpControllerIntegrationTest {
                         .value(true))
 
                 .andExpect(jsonPath("$.sessionIssued")
-                        .value(false))
-                .andExpect(jsonPath("$.status").value("OTP_VERIFIED"))
-                .andExpect(jsonPath("$.accessToken").value(TEST_TOKEN))
-                .andExpect(jsonPath("$.tokenType").value("Bearer"))
-                .andExpect(jsonPath("$.expiresIn").value(600))
-                .andExpect(header().string("Cache-Control", containsString("no-store")))
-                .andExpect(jsonPath("$.refreshToken").doesNotExist());
+                        .value(true))
 
-        verify(customerAccessTokenIssuer).issueForCustomer(authenticationFor(loginResult));
+                .andExpect(jsonPath("$.sessionId")
+                        .value(TEST_SESSION_ID.toString()))
+
+                .andExpect(jsonPath("$.accessToken")
+                        .value(TEST_TOKEN))
+
+                .andExpect(jsonPath("$.refreshToken")
+                        .value(TEST_REFRESH_TOKEN))
+
+                .andExpect(jsonPath("$.tokenType")
+                        .value("Bearer"))
+
+                .andExpect(jsonPath("$.expiresIn")
+                        .value(600))
+
+                .andExpect(jsonPath("$.idleExpiresAt")
+                        .exists())
+
+                .andExpect(jsonPath("$.absoluteExpiresAt")
+                        .exists())
+
+                .andExpect(header().string(
+                        "Cache-Control",
+                        containsString("no-store")
+                ));
+
+        verify(customerAccessTokenIssuer)
+                .issueForCustomer(
+                        authenticationFor(loginResult),
+                        null
+                );
     }
 
 
@@ -688,5 +734,78 @@ class CustomerOtpControllerIntegrationTest {
                 )
 
                 .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void forwardsDeviceNameToSessionIssuer()
+            throws Exception {
+
+        UUID challengeId = UUID.randomUUID();
+
+        String deviceName = "Customer Android Phone";
+
+        Instant now = Instant.now();
+
+        CustomerLoginResult loginResult =
+                new CustomerLoginResult(
+                        UUID.randomUUID(),
+                        UUID.randomUUID(),
+                        false,
+                        true,
+                        now
+                );
+
+        when(customerLoginService.login(
+                eq(challengeId),
+                eq(OTP),
+                any(InetAddress.class)
+        )).thenReturn(loginResult);
+
+        when(customerAccessTokenIssuer.issueForCustomer(
+                authenticationFor(loginResult),
+                deviceName
+        )).thenReturn(
+                new SessionTokens(
+                        TEST_SESSION_ID,
+                        TEST_TOKEN,
+                        TEST_REFRESH_TOKEN,
+                        "Bearer",
+                        600L,
+                        now.plusSeconds(3600),
+                        now.plusSeconds(86400)
+                )
+        );
+
+        mockMvc.perform(
+                        post(VERIFY_URL)
+                                .contentType(
+                                        MediaType.APPLICATION_JSON
+                                )
+                                .content("""
+                                    {
+                                        "challengeId": "%s",
+                                        "otp": "%s",
+                                        "deviceName": "%s"
+                                    }
+                                    """.formatted(
+                                        challengeId,
+                                        OTP,
+                                        deviceName
+                                ))
+                )
+
+                .andExpect(status().isOk())
+
+                .andExpect(jsonPath("$.sessionIssued")
+                        .value(true))
+
+                .andExpect(jsonPath("$.sessionId")
+                        .value(TEST_SESSION_ID.toString()));
+
+        verify(customerAccessTokenIssuer)
+                .issueForCustomer(
+                        authenticationFor(loginResult),
+                        deviceName
+                );
     }
 }

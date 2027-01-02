@@ -159,11 +159,9 @@ public class AuthVerificationController {
 
         AuthenticatedIdentityResponse response =
                 new AuthenticatedIdentityResponse(
-
                         principal.identityId(),
-
                         principal.identityType(),
-
+                        principal.sessionId(),
                         permissions
                 );
 

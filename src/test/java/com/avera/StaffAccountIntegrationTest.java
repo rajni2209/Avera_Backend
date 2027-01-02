@@ -964,19 +964,23 @@ class StaffAccountIntegrationTest {
         }
 
 
-        jdbcTemplate.update("""
-                DELETE FROM auth_identity_roles
-                WHERE identity_id IN (
+        // 1. Delete refresh token history.
 
-                    SELECT id
-                    FROM auth_identities
-                    WHERE identity_type = 'STAFF'
-                      AND (
-                          email IN (?, ?)
-                          OR mobile_number = ?
-                      )
-                )
-                """,
+        jdbcTemplate.update("""
+            DELETE FROM auth_refresh_tokens
+            WHERE session_id IN (
+
+                SELECT s.id
+                FROM auth_sessions s
+                JOIN auth_identities ai
+                    ON ai.id = s.identity_id
+                WHERE ai.identity_type = 'STAFF'
+                  AND (
+                      ai.email IN (?, ?)
+                      OR ai.mobile_number = ?
+                  )
+            )
+            """,
 
                 CREATOR_EMAIL,
 
@@ -986,36 +990,112 @@ class StaffAccountIntegrationTest {
         );
 
 
-        jdbcTemplate.update("""
-                DELETE FROM auth_password_credentials
-                WHERE identity_id IN (
-
-                    SELECT id
-                    FROM auth_identities
-                    WHERE identity_type = 'STAFF'
-                      AND (
-                          email IN (?, ?)
-                          OR mobile_number = ?
-                      )
-                )
-                """,
-
-                CREATOR_EMAIL,
-
-                STAFF_EMAIL,
-
-                STAFF_MOBILE
-        );
-
+        // 2. Delete session selection challenges.
 
         jdbcTemplate.update("""
-                DELETE FROM auth_identities
+            DELETE FROM auth_session_selection_challenges
+            WHERE identity_id IN (
+
+                SELECT id
+                FROM auth_identities
                 WHERE identity_type = 'STAFF'
                   AND (
                       email IN (?, ?)
                       OR mobile_number = ?
                   )
-                """,
+            )
+            """,
+
+                CREATOR_EMAIL,
+
+                STAFF_EMAIL,
+
+                STAFF_MOBILE
+        );
+
+
+        // 3. Delete authentication sessions.
+
+        jdbcTemplate.update("""
+            DELETE FROM auth_sessions
+            WHERE identity_id IN (
+
+                SELECT id
+                FROM auth_identities
+                WHERE identity_type = 'STAFF'
+                  AND (
+                      email IN (?, ?)
+                      OR mobile_number = ?
+                  )
+            )
+            """,
+
+                CREATOR_EMAIL,
+
+                STAFF_EMAIL,
+
+                STAFF_MOBILE
+        );
+
+
+        // 4. Delete assigned roles.
+
+        jdbcTemplate.update("""
+            DELETE FROM auth_identity_roles
+            WHERE identity_id IN (
+
+                SELECT id
+                FROM auth_identities
+                WHERE identity_type = 'STAFF'
+                  AND (
+                      email IN (?, ?)
+                      OR mobile_number = ?
+                  )
+            )
+            """,
+
+                CREATOR_EMAIL,
+
+                STAFF_EMAIL,
+
+                STAFF_MOBILE
+        );
+
+
+        // 5. Delete password credentials.
+
+        jdbcTemplate.update("""
+            DELETE FROM auth_password_credentials
+            WHERE identity_id IN (
+
+                SELECT id
+                FROM auth_identities
+                WHERE identity_type = 'STAFF'
+                  AND (
+                      email IN (?, ?)
+                      OR mobile_number = ?
+                  )
+            )
+            """,
+
+                CREATOR_EMAIL,
+
+                STAFF_EMAIL,
+
+                STAFF_MOBILE
+        );
+
+
+        // 6. Delete test staff identities.
+
+        jdbcTemplate.update("""
+            DELETE FROM auth_identities
+            WHERE identity_type = 'STAFF'
+              AND (
+                  email IN (?, ?)
+                  OR mobile_number = ?
+              )
+            """,
 
                 CREATOR_EMAIL,
 
@@ -2664,6 +2744,9 @@ class StaffAccountIntegrationTest {
                 .andExpect(jsonPath("$.sessionIssued")
                         .value(false))
 
+                .andExpect(jsonPath("$.sessionId")
+                        .doesNotExist())
+
                 .andExpect(jsonPath("$.accessToken")
                         .doesNotExist())
 
@@ -2680,6 +2763,14 @@ class StaffAccountIntegrationTest {
                         "Cache-Control",
                         containsString("no-store")
                 ));
+
+
+        assertEquals(
+
+                0,
+
+                countActiveSessions(expectedIdentityId)
+        );
 
 
         // 2. Complete mandatory password change.
@@ -2706,6 +2797,9 @@ class StaffAccountIntegrationTest {
                 .andExpect(jsonPath("$.sessionIssued")
                         .value(false))
 
+                .andExpect(jsonPath("$.sessionId")
+                        .doesNotExist())
+
                 .andExpect(jsonPath("$.accessToken")
                         .doesNotExist())
 
@@ -2716,6 +2810,14 @@ class StaffAccountIntegrationTest {
                         "Cache-Control",
                         containsString("no-store")
                 ));
+
+
+        assertEquals(
+
+                0,
+
+                countActiveSessions(expectedIdentityId)
+        );
 
 
         // 3. Old temporary password must be rejected.
@@ -2730,10 +2832,24 @@ class StaffAccountIntegrationTest {
                         .value("INVALID_CREDENTIALS"))
 
                 .andExpect(jsonPath("$.accessToken")
+                        .doesNotExist())
+
+                .andExpect(jsonPath("$.refreshToken")
+                        .doesNotExist())
+
+                .andExpect(jsonPath("$.sessionId")
                         .doesNotExist());
 
 
-        // 4. Login using new permanent password.
+        assertEquals(
+
+                0,
+
+                countActiveSessions(expectedIdentityId)
+        );
+
+
+        // 4. Login using the new permanent password.
 
         MvcResult result =
                 performStaffLogin(PERMANENT_PASSWORD)
@@ -2747,7 +2863,10 @@ class StaffAccountIntegrationTest {
                                 .value(false))
 
                         .andExpect(jsonPath("$.sessionIssued")
-                                .value(false))
+                                .value(true))
+
+                        .andExpect(jsonPath("$.sessionId")
+                                .isNotEmpty())
 
                         .andExpect(jsonPath("$.accessToken")
                                 .isNotEmpty())
@@ -2759,7 +2878,7 @@ class StaffAccountIntegrationTest {
                                 .value(900))
 
                         .andExpect(jsonPath("$.refreshToken")
-                                .doesNotExist())
+                                .isNotEmpty())
 
                         .andExpect(jsonPath("$.identityId")
                                 .doesNotExist())
@@ -2779,7 +2898,7 @@ class StaffAccountIntegrationTest {
                         .andReturn();
 
 
-        // 5. Extract the issued access token.
+        // 5. Extract session authentication tokens.
 
         JsonMapper mapper =
                 JsonMapper.builder().build();
@@ -2790,15 +2909,37 @@ class StaffAccountIntegrationTest {
                         .getContentAsString();
 
 
+        var response = mapper.readTree(responseBody);
+
+
         String accessToken =
-                mapper.readTree(responseBody)
-                        .get("accessToken")
-                        .asText();
+                response.get("accessToken").asText();
+
+        String refreshToken =
+                response.get("refreshToken").asText();
+
+        String sessionId =
+                response.get("sessionId").asText();
 
 
         assertNotNull(accessToken);
 
         assertFalse(accessToken.isBlank());
+
+
+        assertTrue(
+                refreshToken.startsWith("avrt_")
+        );
+
+        assertEquals(48, refreshToken.length());
+
+
+        assertEquals(
+
+                sessionId,
+
+                UUID.fromString(sessionId).toString()
+        );
 
 
         // 6. Verify JWT signature and claims.
@@ -2828,6 +2969,14 @@ class StaffAccountIntegrationTest {
                 "access",
 
                 decoded.getClaimAsString("token_use")
+        );
+
+
+        assertEquals(
+
+                sessionId,
+
+                decoded.getClaimAsString("sid")
         );
 
 
@@ -2882,6 +3031,54 @@ class StaffAccountIntegrationTest {
 
                 UUID.fromString(decoded.getId()).toString()
         );
+
+
+        // 7. Verify persistent session creation.
+
+        assertEquals(
+
+                1,
+
+                countActiveSessions(expectedIdentityId)
+        );
+
+
+        Integer matchingSessions =
+                jdbcTemplate.queryForObject("""
+                    SELECT COUNT(*)
+                    FROM auth_sessions
+                    WHERE id = ?
+                      AND identity_id = ?
+                      AND identity_type = 'STAFF'
+                      AND status = 'ACTIVE'
+                    """,
+
+                        Integer.class,
+
+                        UUID.fromString(sessionId),
+
+                        expectedIdentityId
+                );
+
+
+        assertEquals(1, matchingSessions);
+
+
+        Integer activeRefreshTokens =
+                jdbcTemplate.queryForObject("""
+                    SELECT COUNT(*)
+                    FROM auth_refresh_tokens
+                    WHERE session_id = ?
+                      AND status = 'ACTIVE'
+                    """,
+
+                        Integer.class,
+
+                        UUID.fromString(sessionId)
+                );
+
+
+        assertEquals(1, activeRefreshTokens);
     }
 
     @Test
@@ -3277,6 +3474,22 @@ class StaffAccountIntegrationTest {
 
         assertPendingActivation(
                 provisioning.account().identityId()
+        );
+    }
+
+
+    private int countActiveSessions(UUID identityId) {
+
+        return jdbcTemplate.queryForObject("""
+            SELECT COUNT(*)
+            FROM auth_sessions
+            WHERE identity_id = ?
+              AND status = 'ACTIVE'
+            """,
+
+                Integer.class,
+
+                identityId
         );
     }
 

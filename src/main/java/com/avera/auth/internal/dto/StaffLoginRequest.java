@@ -8,13 +8,22 @@ public record StaffLoginRequest(
         String identifier,
 
         @Size(max = 256)
-        String password
+        String password,
+
+        @Size(max = 150)
+        String deviceName
 
 ) {
 
+    public StaffLoginRequest(
+            String identifier,
+            String password
+    ) {
+        this(identifier, password, null);
+    }
+
     @Override
     public String toString() {
-
         return "StaffLoginRequest[credentials=REDACTED]";
     }
 }

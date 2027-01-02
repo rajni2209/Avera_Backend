@@ -1,0 +1,5666 @@
+
+========================================
+FILE: C:\Users\Rajnikant Kumar\OneDrive\Documents\avera-backend\src\test\java\com\avera\CustomerOtpEndToEndIntegrationTest.java
+========================================
+
+package com.avera;
+
+import com.avera.auth.internal.otp.OtpLookupKeyService;
+import com.avera.auth.internal.otp.OtpPurpose;
+import com.avera.auth.internal.otp.OtpRedisKeys;
+
+import com.avera.auth.internal.sms.SmsDeliveryResult;
+import com.avera.auth.internal.sms.SmsMessage;
+import com.avera.auth.internal.sms.SmsSender;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
+
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
+import tools.jackson.databind.json.JsonMapper;
+import static org.hamcrest.Matchers.containsString;
+
+import java.net.InetAddress;
+import java.time.Duration;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+
+import java.util.concurrent.Callable;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.awaitility.Awaitility.await;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+
+@SpringBootTest(properties = {
+
+        "avera.auth.otp.http-enabled=true",
+
+        "avera.auth.sms.mode=DISABLED",
+
+        "avera.auth.otp.length=6",
+
+        "avera.auth.otp.resend-cooldown=60s",
+
+        "avera.auth.otp.max-verification-attempts=5",
+
+        "avera.auth.otp.max-failures-per-mobile=10"
+
+})
+@AutoConfigureMockMvc
+@ActiveProfiles("test")
+@Execution(ExecutionMode.SAME_THREAD)
+class CustomerOtpEndToEndIntegrationTest {
+
+    private static final String REQUEST_URL =
+            "/api/v1/auth/customer/otp/request";
+
+    private static final String VERIFY_URL =
+            "/api/v1/auth/customer/otp/verify";
+
+    private static final String MOBILE =
+            "+12025550185";
+
+    private static final String CLIENT_IP =
+            "127.0.0.83";
+
+    private static final OtpPurpose PURPOSE =
+            OtpPurpose.CUSTOMER_LOGIN;
+
+
+    @Autowired
+    private MockMvc mockMvc;
+
+    @Autowired
+    private JwtDecoder jwtDecoder;
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
+
+    @Autowired
+    private StringRedisTemplate redisTemplate;
+
+    @Autowired
+    private OtpLookupKeyService lookupKeyService;
+
+    @MockitoBean
+    private SmsSender smsSender;
+
+
+    private final AtomicReference<SmsMessage> latestMessage =
+            new AtomicReference<>();
+
+    private final Set<UUID> challengeIds =
+            ConcurrentHashMap.newKeySet();
+
+
+    private String mobileKey;
+
+    private String ipKey;
+
+    private boolean testDatabaseConfirmed;
+
+
+    @BeforeEach
+    void setUp() throws Exception {
+
+        String database = jdbcTemplate.queryForObject(
+                "SELECT current_database()",
+                String.class
+        );
+
+        assertEquals("avera_test", database);
+
+        testDatabaseConfirmed = true;
+
+        mobileKey = lookupKeyService.mobileKey(MOBILE);
+
+        ipKey = lookupKeyService.ipKey(
+                InetAddress.getByName(CLIENT_IP)
+        );
+
+        cleanup();
+
+
+        when(smsSender.send(any(SmsMessage.class)))
+                .thenAnswer(invocation -> {
+
+                    SmsMessage message =
+                            invocation.getArgument(0);
+
+                    latestMessage.set(message);
+
+                    challengeIds.add(
+                            message.challengeId()
+                    );
+
+                    return SmsDeliveryResult.ACCEPTED;
+                });
+    }
+
+
+    // TEST 1: New customer registration
+
+    @Test
+    void registersNewCustomerThroughOtpApi()
+            throws Exception {
+
+        SmsMessage message = requestOtp();
+
+        verifyOtp(
+                message.challengeId(),
+                message.otp()
+        )
+
+                .andExpect(status().isOk())
+
+                .andExpect(jsonPath("$.status")
+                        .value("OTP_VERIFIED"))
+
+                .andExpect(jsonPath("$.newCustomer")
+                        .value(true))
+
+                .andExpect(jsonPath("$.profileCompleted")
+                        .value(false))
+
+                .andExpect(jsonPath("$.sessionIssued")
+                        .value(false))
+
+                .andExpect(jsonPath("$.accessToken").isNotEmpty())
+
+                .andExpect(jsonPath("$.refreshToken")
+                        .doesNotExist())
+
+                .andExpect(result ->
+                        assertNull(
+                                result.getRequest()
+                                        .getSession(false)
+                        )
+                );
+
+        assertAccountCounts(1, 1, 1);
+    }
+
+
+    // TEST 2: Existing customer login
+
+    @Test
+    void existingCustomerDoesNotCreateDuplicateRecords()
+            throws Exception {
+
+        SmsMessage first = requestOtp();
+
+        verifyOtp(
+                first.challengeId(),
+                first.otp()
+        ).andExpect(status().isOk());
+
+
+        UUID originalIdentityId = findIdentityId();
+
+
+        removeCooldownForTest();
+
+
+        SmsMessage second = requestOtp();
+
+        verifyOtp(
+                second.challengeId(),
+                second.otp()
+        )
+
+                .andExpect(status().isOk())
+
+                .andExpect(jsonPath("$.newCustomer")
+                        .value(false));
+
+
+        assertEquals(
+                originalIdentityId,
+                findIdentityId()
+        );
+
+        assertAccountCounts(1, 1, 1);
+    }
+
+
+    // TEST 3: OTP replay prevention
+
+    @Test
+    void rejectsPreviouslyConsumedOtp()
+            throws Exception {
+
+        SmsMessage message = requestOtp();
+
+
+        verifyOtp(
+                message.challengeId(),
+                message.otp()
+        ).andExpect(status().isOk());
+
+
+        verifyOtp(
+                message.challengeId(),
+                message.otp()
+        )
+
+                .andExpect(status().isBadRequest())
+
+                .andExpect(jsonPath("$.code")
+                        .value("OTP_INVALID_OR_EXPIRED"));
+
+
+        assertAccountCounts(1, 1, 1);
+
+        assertFalse(
+                redisTemplate.hasKey(
+                        challengeKey(message.challengeId())
+                )
+        );
+    }
+
+
+    // TEST 4: Incorrect OTP attempt limit
+
+    @Test
+    void blocksCorrectOtpAfterFiveIncorrectAttempts()
+            throws Exception {
+
+        SmsMessage message = requestOtp();
+
+        String wrongOtp = differentOtp(message.otp());
+
+
+        for (int i = 0; i < 4; i++) {
+
+            verifyOtp(
+                    message.challengeId(),
+                    wrongOtp
+            )
+
+                    .andExpect(status().isBadRequest())
+
+                    .andExpect(jsonPath("$.code")
+                            .value("OTP_INVALID_OR_EXPIRED"));
+        }
+
+
+        verifyOtp(
+                message.challengeId(),
+                wrongOtp
+        )
+
+                .andExpect(status().isTooManyRequests())
+
+                .andExpect(jsonPath("$.code")
+                        .value("OTP_RATE_LIMITED"));
+
+
+        verifyOtp(
+                message.challengeId(),
+                message.otp()
+        )
+
+                .andExpect(status().isTooManyRequests())
+
+                .andExpect(jsonPath("$.code")
+                        .value("OTP_RATE_LIMITED"));
+
+
+        assertAccountCounts(0, 0, 0);
+    }
+
+
+    // TEST 5: OTP expiration
+
+    @Test
+    void rejectsExpiredOtp()
+            throws Exception {
+
+        SmsMessage message = requestOtp();
+
+        String key = challengeKey(
+                message.challengeId()
+        );
+
+
+        // Shorten TTL only for this test.
+
+        assertTrue(
+                redisTemplate.expire(
+                        key,
+                        Duration.ofMillis(100)
+                )
+        );
+
+
+        await()
+
+                .atMost(Duration.ofSeconds(5))
+
+                .until(() ->
+
+                        !Boolean.TRUE.equals(
+                                redisTemplate.hasKey(key)
+                        )
+                );
+
+
+        verifyOtp(
+                message.challengeId(),
+                message.otp()
+        )
+
+                .andExpect(status().isBadRequest())
+
+                .andExpect(jsonPath("$.code")
+                        .value("OTP_INVALID_OR_EXPIRED"));
+
+
+        assertAccountCounts(0, 0, 0);
+    }
+
+
+    // TEST 6: Superseded OTP
+
+    @Test
+    void rejectsOldOtpAfterResend()
+            throws Exception {
+
+        SmsMessage first = requestOtp();
+
+        removeCooldownForTest();
+
+        SmsMessage second = requestOtp();
+
+
+        assertNotEquals(
+
+                first.challengeId(),
+
+                second.challengeId()
+        );
+
+
+        verifyOtp(
+                first.challengeId(),
+                first.otp()
+        )
+
+                .andExpect(status().isBadRequest())
+
+                .andExpect(jsonPath("$.code")
+                        .value("OTP_INVALID_OR_EXPIRED"));
+
+
+        verifyOtp(
+                second.challengeId(),
+                second.otp()
+        )
+
+                .andExpect(status().isOk())
+
+                .andExpect(jsonPath("$.newCustomer")
+                        .value(true));
+
+
+        assertAccountCounts(1, 1, 1);
+    }
+
+
+    // TEST 7: Concurrent OTP issuance
+
+    @Test
+    void allowsOnlyOneConcurrentOtpRequest()
+            throws Exception {
+
+        List<Integer> statuses = executeConcurrently(
+                () -> performOtpRequest()
+                        .andReturn()
+                        .getResponse()
+                        .getStatus()
+        );
+
+
+        assertEquals(
+                List.of(202, 429),
+                statuses
+        );
+
+
+        verify(smsSender, times(1))
+                .send(any(SmsMessage.class));
+
+
+        assertEquals(1, challengeIds.size());
+
+        assertAccountCounts(0, 0, 0);
+    }
+
+
+    // TEST 8: Concurrent OTP verification
+
+    @Test
+    void allowsOnlyOneConcurrentSuccessfulVerification()
+            throws Exception {
+
+        SmsMessage message = requestOtp();
+
+
+        List<Integer> statuses = executeConcurrently(
+                () -> verifyOtp(
+                        message.challengeId(),
+                        message.otp()
+                )
+                        .andReturn()
+                        .getResponse()
+                        .getStatus()
+        );
+
+
+        assertEquals(
+                List.of(200, 400),
+                statuses
+        );
+
+
+        assertAccountCounts(1, 1, 1);
+
+
+        assertFalse(
+                redisTemplate.hasKey(
+                        challengeKey(message.challengeId())
+                )
+        );
+    }
+
+
+    // TEST 9: Disabled account
+
+    @Test
+    void rejectsDisabledCustomerEvenWithCorrectOtp()
+            throws Exception {
+
+        SmsMessage first = requestOtp();
+
+        verifyOtp(
+                first.challengeId(),
+                first.otp()
+        ).andExpect(status().isOk());
+
+
+        jdbcTemplate.update("""
+                UPDATE auth_identities
+                SET status = 'DISABLED'
+                WHERE identity_type = 'CUSTOMER'
+                  AND mobile_number = ?
+                """, MOBILE);
+
+
+        removeCooldownForTest();
+
+
+        SmsMessage second = requestOtp();
+
+        verifyOtp(
+                second.challengeId(),
+                second.otp()
+        )
+
+                .andExpect(status().isForbidden())
+
+                .andExpect(jsonPath("$.code")
+                        .value("CUSTOMER_ACCOUNT_UNAVAILABLE"));
+
+
+        assertAccountCounts(1, 1, 1);
+
+
+        // OTP was consumed before account status validation.
+
+        assertFalse(
+                redisTemplate.hasKey(
+                        challengeKey(second.challengeId())
+                )
+        );
+    }
+
+
+    // TEST 10: Malformed OTP rate limiting
+
+    @Test
+    void countsMalformedOtpAgainstIpRateLimit()
+            throws Exception {
+
+        SmsMessage message = requestOtp();
+
+
+        verifyOtp(
+                message.challengeId(),
+                "ABCDEF"
+        )
+
+                .andExpect(status().isBadRequest())
+
+                .andExpect(jsonPath("$.code")
+                        .value("OTP_INVALID_OR_EXPIRED"));
+
+
+        String verificationRateKey =
+                OtpRedisKeys.ipVerificationRate(
+                        PURPOSE,
+                        ipKey
+                );
+
+
+        assertEquals(
+
+                "1",
+
+                redisTemplate.opsForValue()
+                        .get(verificationRateKey)
+        );
+
+
+        // A malformed OTP must not authenticate the customer.
+
+        assertAccountCounts(0, 0, 0);
+
+
+        // The original correct OTP remains usable.
+
+        verifyOtp(
+                message.challengeId(),
+                message.otp()
+        ).andExpect(status().isOk());
+
+
+        assertEquals(
+
+                "2",
+
+                redisTemplate.opsForValue()
+                        .get(verificationRateKey)
+        );
+
+
+        assertAccountCounts(1, 1, 1);
+    }
+
+
+    // TEST 11: Non-local client restriction
+
+    @Test
+    void rejectsNonLoopbackClient()
+            throws Exception {
+
+        mockMvc.perform(
+
+                        post(REQUEST_URL)
+
+                                .with(request -> {
+
+                                    request.setRemoteAddr(
+                                            "192.0.2.83"
+                                    );
+
+                                    return request;
+                                })
+
+                                .header(
+                                        "X-Forwarded-For",
+                                        "127.0.0.1"
+                                )
+
+                                .contentType(
+                                        MediaType.APPLICATION_JSON
+                                )
+
+                                .content("""
+                                        {
+                                            "mobileNumber": "%s"
+                                        }
+                                        """.formatted(MOBILE))
+                )
+
+                .andExpect(status().isForbidden())
+
+                .andExpect(jsonPath("$.code")
+                        .value("LOCAL_AUTH_ACCESS_REQUIRED"));
+
+
+        verifyNoInteractions(smsSender);
+
+        assertAccountCounts(0, 0, 0);
+    }
+
+
+    // -------------------------------------------------
+    // HTTP request helpers
+    // -------------------------------------------------
+
+    private ResultActions performOtpRequest()
+            throws Exception {
+
+        return mockMvc.perform(
+
+                post(REQUEST_URL)
+
+                        .with(request -> {
+
+                            request.setRemoteAddr(CLIENT_IP);
+
+                            return request;
+                        })
+
+                        .contentType(
+                                MediaType.APPLICATION_JSON
+                        )
+
+                        .content("""
+                                {
+                                    "mobileNumber": "%s"
+                                }
+                                """.formatted(MOBILE))
+        );
+    }
+
+
+    private SmsMessage requestOtp()
+            throws Exception {
+
+        latestMessage.set(null);
+
+
+        ResultActions response = performOtpRequest()
+
+                .andExpect(status().isAccepted())
+
+                .andExpect(jsonPath("$.deliveryStatus")
+                        .value("SUBMITTED"))
+
+                .andExpect(jsonPath("$.otp")
+                        .doesNotExist())
+
+                .andExpect(jsonPath("$.otpHash")
+                        .doesNotExist());
+
+
+        SmsMessage message = latestMessage.get();
+
+        assertNotNull(message);
+
+
+        response.andExpect(
+
+                jsonPath("$.challengeId")
+                        .value(
+                                message.challengeId().toString()
+                        )
+        );
+
+
+        return message;
+    }
+
+
+    private ResultActions verifyOtp(
+
+            UUID challengeId,
+
+            String otp
+
+    ) throws Exception {
+
+        ResultActions actions = mockMvc.perform(
+
+                post(VERIFY_URL)
+
+                        .with(request -> {
+
+                            request.setRemoteAddr(CLIENT_IP);
+
+                            return request;
+                        })
+
+                        .contentType(
+                                MediaType.APPLICATION_JSON
+                        )
+
+                        .content("""
+                                {
+                                    "challengeId": "%s",
+                                    "otp": "%s"
+                                }
+                                """.formatted(
+                                challengeId,
+                                otp
+                        ))
+        );
+
+        MvcResult result = actions.andReturn();
+        int status = result.getResponse().getStatus();
+        if (status == 200) {
+            actions.andExpect(jsonPath("$.status").value("OTP_VERIFIED"))
+                    .andExpect(jsonPath("$.sessionIssued").value(true))
+
+                    .andExpect(jsonPath("$.sessionId").isNotEmpty())
+
+                    .andExpect(jsonPath("$.accessToken").isNotEmpty())
+
+                    .andExpect(jsonPath("$.refreshToken").isNotEmpty())
+
+                    .andExpect(jsonPath("$.tokenType").value("Bearer"))
+
+                    .andExpect(jsonPath("$.expiresIn").isNumber())
+
+                    .andExpect(jsonPath("$.idleExpiresAt").exists())
+
+                    .andExpect(jsonPath("$.absoluteExpiresAt").exists())
+                    .andExpect(jsonPath("$.accessToken").isNotEmpty())
+                    .andExpect(jsonPath("$.tokenType").value("Bearer"))
+                    .andExpect(jsonPath("$.expiresIn").value(900))
+                    .andExpect(jsonPath("$.refreshToken").doesNotExist())
+                    .andExpect(header().string("Cache-Control", containsString("no-store")));
+
+            String token = JsonMapper.builder().build()
+                    .readTree(result.getResponse().getContentAsString())
+                    .get("accessToken").asText();
+            Jwt decoded = jwtDecoder.decode(token);
+            assertEquals("CUSTOMER", decoded.getClaimAsString("identity_type"));
+            assertEquals("access", decoded.getClaimAsString("token_use"));
+            assertEquals("avera-test", decoded.getClaimAsString("iss"));
+            assertEquals(List.of("avera-api-test"), decoded.getAudience());
+            assertEquals(findIdentityId().toString(), decoded.getSubject());
+            assertNotNull(decoded.getId());
+        } else if (status >= 400) {
+            actions.andExpect(jsonPath("$.accessToken").doesNotExist());
+        }
+        return actions;
+    }
+
+
+    // -------------------------------------------------
+    // Concurrency helper
+    // -------------------------------------------------
+
+    private List<Integer> executeConcurrently(
+            Callable<Integer> operation
+    ) throws Exception {
+
+        try (var executor =
+                     Executors.newFixedThreadPool(2)) {
+
+            CountDownLatch ready =
+                    new CountDownLatch(2);
+
+            CountDownLatch start =
+                    new CountDownLatch(1);
+
+
+            Callable<Integer> task = () -> {
+
+                ready.countDown();
+
+                if (!start.await(10, TimeUnit.SECONDS)) {
+
+                    throw new IllegalStateException(
+                            "Concurrent test start timeout"
+                    );
+                }
+
+                return operation.call();
+            };
+
+
+            var first = executor.submit(task);
+
+            var second = executor.submit(task);
+
+
+            boolean bothReady =
+                    ready.await(10, TimeUnit.SECONDS);
+
+            start.countDown();
+
+            assertTrue(bothReady);
+
+
+            int firstStatus =
+                    first.get(20, TimeUnit.SECONDS);
+
+            int secondStatus =
+                    second.get(20, TimeUnit.SECONDS);
+
+
+            return java.util.stream.Stream.of(
+
+                            firstStatus,
+
+                            secondStatus
+                    )
+                    .sorted()
+                    .toList();
+        }
+    }
+
+
+    // -------------------------------------------------
+    // PostgreSQL assertion helpers
+    // -------------------------------------------------
+
+    private UUID findIdentityId() {
+
+        return jdbcTemplate.queryForObject("""
+                SELECT id
+                FROM auth_identities
+                WHERE identity_type = 'CUSTOMER'
+                  AND mobile_number = ?
+                """,
+
+                UUID.class,
+
+                MOBILE
+        );
+    }
+
+
+    private void assertAccountCounts(
+
+            int expectedIdentities,
+
+            int expectedRoles,
+
+            int expectedProfiles
+
+    ) {
+
+        Integer identities =
+                jdbcTemplate.queryForObject("""
+                        SELECT COUNT(*)
+                        FROM auth_identities
+                        WHERE identity_type = 'CUSTOMER'
+                          AND mobile_number = ?
+                        """,
+
+                        Integer.class,
+
+                        MOBILE
+                );
+
+
+        Integer roles =
+                jdbcTemplate.queryForObject("""
+                        SELECT COUNT(*)
+                        FROM auth_identity_roles ir
+                        JOIN auth_identities ai
+                            ON ai.id = ir.identity_id
+                        JOIN auth_roles r
+                            ON r.id = ir.role_id
+                        WHERE ai.identity_type = 'CUSTOMER'
+                          AND ai.mobile_number = ?
+                          AND r.code = 'CUSTOMER'
+                        """,
+
+                        Integer.class,
+
+                        MOBILE
+                );
+
+
+        Integer profiles =
+                jdbcTemplate.queryForObject("""
+                        SELECT COUNT(*)
+                        FROM customer_profiles cp
+                        JOIN auth_identities ai
+                            ON ai.id = cp.identity_id
+                        WHERE ai.identity_type = 'CUSTOMER'
+                          AND ai.mobile_number = ?
+                        """,
+
+                        Integer.class,
+
+                        MOBILE
+                );
+
+
+        assertEquals(
+                expectedIdentities,
+                identities
+        );
+
+        assertEquals(
+                expectedRoles,
+                roles
+        );
+
+        assertEquals(
+                expectedProfiles,
+                profiles
+        );
+    }
+
+
+    // -------------------------------------------------
+    // OTP and Redis helpers
+    // -------------------------------------------------
+
+    private String challengeKey(UUID challengeId) {
+
+        return OtpRedisKeys.challenge(
+
+                PURPOSE,
+
+                challengeId
+        );
+    }
+
+
+    private String differentOtp(String actualOtp) {
+
+        char replacement =
+                actualOtp.charAt(0) == '0'
+                        ? '1'
+                        : '0';
+
+        return replacement + actualOtp.substring(1);
+    }
+
+
+    private void removeCooldownForTest() {
+
+        redisTemplate.delete(
+
+                OtpRedisKeys.cooldown(
+
+                        PURPOSE,
+
+                        mobileKey
+                )
+        );
+    }
+
+
+    // -------------------------------------------------
+    // Test data cleanup
+    // -------------------------------------------------
+
+    @AfterEach
+    void cleanup() {
+
+        if (!testDatabaseConfirmed) {
+
+            return;
+        }
+
+
+        if (mobileKey != null && ipKey != null) {
+
+            Set<String> keys = new HashSet<>();
+
+
+            String activeKey =
+                    OtpRedisKeys.activeChallenge(
+
+                            PURPOSE,
+
+                            mobileKey
+                    );
+
+
+            String activeChallengeId =
+                    redisTemplate.opsForValue()
+                            .get(activeKey);
+
+
+            if (activeChallengeId != null) {
+
+                keys.add(
+                        challengeKey(
+                                UUID.fromString(activeChallengeId)
+                        )
+                );
+            }
+
+
+            keys.add(activeKey);
+
+            keys.add(
+                    OtpRedisKeys.cooldown(
+                            PURPOSE,
+                            mobileKey
+                    )
+            );
+
+            keys.add(
+                    OtpRedisKeys.mobileRequestRate(
+                            PURPOSE,
+                            mobileKey
+                    )
+            );
+
+            keys.add(
+                    OtpRedisKeys.mobileFailureRate(
+                            PURPOSE,
+                            mobileKey
+                    )
+            );
+
+            keys.add(
+                    OtpRedisKeys.ipRequestRate(
+                            PURPOSE,
+                            ipKey
+                    )
+            );
+
+            keys.add(
+                    OtpRedisKeys.ipVerificationRate(
+                            PURPOSE,
+                            ipKey
+                    )
+            );
+
+
+            for (UUID challengeId : challengeIds) {
+
+                keys.add(
+                        challengeKey(challengeId)
+                );
+            }
+
+
+            redisTemplate.delete(keys);
+
+            challengeIds.clear();
+
+            latestMessage.set(null);
+        }
+
+
+        jdbcTemplate.update("""
+                DELETE FROM customer_profiles
+                WHERE identity_id IN (
+                    SELECT id
+                    FROM auth_identities
+                    WHERE identity_type = 'CUSTOMER'
+                      AND mobile_number = ?
+                )
+                """, MOBILE);
+
+
+        jdbcTemplate.update("""
+                DELETE FROM auth_identity_roles
+                WHERE identity_id IN (
+                    SELECT id
+                    FROM auth_identities
+                    WHERE identity_type = 'CUSTOMER'
+                      AND mobile_number = ?
+                )
+                """, MOBILE);
+
+
+        jdbcTemplate.update("""
+                DELETE FROM auth_identities
+                WHERE identity_type = 'CUSTOMER'
+                  AND mobile_number = ?
+                """, MOBILE);
+    }
+}
+
+
+========================================
+FILE: C:\Users\Rajnikant Kumar\OneDrive\Documents\avera-backend\src\test\java\com\avera\StaffAccountIntegrationTest.java
+========================================
+
+package com.avera;
+
+import com.avera.auth.api.IdentityStatus;
+
+import com.avera.auth.internal.dto.StaffAccountRequest;
+import com.avera.auth.internal.dto.StaffAccountResult;
+
+import com.avera.auth.internal.password.StaffPasswordService;
+import com.avera.auth.internal.service.StaffAccountService;
+import com.avera.auth.internal.dto.StaffProvisioningResult;
+import com.avera.auth.internal.dto.StaffAuthenticationResult;
+import com.avera.auth.internal.dto.StaffAuthenticationStatus;
+import com.avera.auth.internal.dto.StaffLoginRequest;
+import com.avera.auth.internal.service.StaffAuthenticationService;
+import com.avera.auth.internal.dto.StaffPasswordChangeRequest;
+import com.avera.auth.internal.dto.StaffPasswordChangeResult;
+import com.avera.auth.internal.service.StaffPasswordChangeService;
+import com.avera.auth.internal.dto.StaffPasswordResetResult;
+import com.avera.auth.internal.service.StaffPasswordResetService;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.test.web.servlet.MockMvc;
+
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+
+import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+
+import com.avera.common.api.AveraException;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.json.JsonMapper;
+
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.test.web.servlet.MvcResult;
+
+import static org.hamcrest.Matchers.containsString;
+
+import java.util.UUID;
+import java.net.InetAddress;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+@SpringBootTest(properties = {
+
+        "avera.auth.staff-login.http-enabled=true"
+})
+@AutoConfigureMockMvc
+@ActiveProfiles("test")
+class StaffAccountIntegrationTest {
+
+    private static final String CREATOR_EMAIL =
+            "staff-provisioning-admin@example.test";
+
+    private static final String STAFF_EMAIL =
+            "new.staff@example.test";
+
+    private static final String STAFF_MOBILE =
+            "+12025550190";
+
+    @Autowired
+    private StaffAuthenticationService authenticationService;
+
+    @Autowired
+    private StaffAccountService staffAccountService;
+
+    @Autowired
+    private StaffPasswordService passwordService;
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
+
+    @Autowired
+    private PlatformTransactionManager transactionManager;
+
+    @Autowired
+    private StaffPasswordChangeService passwordChangeService;
+
+    @Autowired
+    private StaffPasswordResetService passwordResetService;
+
+    @Autowired
+    private MockMvc mockMvc;
+
+    @Autowired
+    private JwtDecoder jwtDecoder;
+
+    private InetAddress clientAddress;
+
+    private UUID creatorId;
+
+    private boolean testDatabaseConfirmed;
+
+    private static final String PERMANENT_PASSWORD =
+            "River@82";
+
+    private static final String ALTERNATE_PASSWORD =
+            "Hill@92x";
+
+
+    @BeforeEach
+    void setUp() throws Exception {
+
+        String database = jdbcTemplate.queryForObject(
+
+                "SELECT current_database()",
+
+                String.class
+        );
+
+        assertEquals("avera_test", database);
+
+        testDatabaseConfirmed = true;
+
+
+        // Generate an isolated loopback address for this test.
+
+        int random = UUID.randomUUID().hashCode();
+
+        clientAddress = InetAddress.getByAddress(
+
+                new byte[] {
+
+                        127,
+
+                        (byte) (random >>> 16),
+
+                        (byte) (random >>> 8),
+
+                        (byte) random
+                }
+        );
+
+
+        cleanup();
+
+        creatorId = createAuthorizedAdministrator();
+    }
+
+
+    // TEST 1: Staff creation with mobile and email
+
+    @Test
+    void createsStaffAccountSuccessfully() {
+
+        StaffProvisioningResult provisioning =
+                staffAccountService.createStaff(
+
+                        creatorId,
+
+                        new StaffAccountRequest(
+
+                                STAFF_MOBILE,
+
+                                STAFF_EMAIL,
+
+                                "ADMIN"
+                        )
+                );
+
+        StaffAccountResult result =
+                provisioning.account();
+
+        String temporaryPassword =
+                provisioning.temporaryPassword();
+
+
+        assertNotNull(result.identityId());
+
+        assertNotNull(temporaryPassword);
+
+        assertEquals(
+                15,
+                temporaryPassword.length()
+        );
+
+        assertEquals(
+                IdentityStatus.PENDING_ACTIVATION,
+                result.status()
+        );
+
+        assertEquals(
+                "ADMIN",
+                result.roleCode()
+        );
+
+        assertTrue(
+                result.mustChangePassword()
+        );
+
+
+        String storedHash =
+                jdbcTemplate.queryForObject("""
+                    SELECT password_hash
+                    FROM auth_password_credentials
+                    WHERE identity_id = ?
+                    """,
+
+                        String.class,
+
+                        result.identityId()
+                );
+
+
+        assertNotNull(storedHash);
+
+        assertNotEquals(
+                temporaryPassword,
+                storedHash
+        );
+
+        assertTrue(
+                storedHash.startsWith(
+                        "{argon2id-v1}$argon2id$"
+                )
+        );
+
+        assertTrue(
+                passwordService.matches(
+
+                        temporaryPassword,
+
+                        storedHash
+                )
+        );
+
+
+        Boolean mustChangePassword =
+                jdbcTemplate.queryForObject("""
+                    SELECT must_change_password
+                    FROM auth_password_credentials
+                    WHERE identity_id = ?
+                    """,
+
+                        Boolean.class,
+
+                        result.identityId()
+                );
+
+        assertEquals(
+                true,
+                mustChangePassword
+        );
+
+
+        String identityType =
+                jdbcTemplate.queryForObject("""
+                    SELECT identity_type
+                    FROM auth_identities
+                    WHERE id = ?
+                    """,
+
+                        String.class,
+
+                        result.identityId()
+                );
+
+        assertEquals(
+                "STAFF",
+                identityType
+        );
+
+
+        String email =
+                jdbcTemplate.queryForObject("""
+                    SELECT email
+                    FROM auth_identities
+                    WHERE id = ?
+                    """,
+
+                        String.class,
+
+                        result.identityId()
+                );
+
+        assertEquals(
+                STAFF_EMAIL,
+                email
+        );
+
+
+        String mobile =
+                jdbcTemplate.queryForObject("""
+                    SELECT mobile_number
+                    FROM auth_identities
+                    WHERE id = ?
+                    """,
+
+                        String.class,
+
+                        result.identityId()
+                );
+
+        assertEquals(
+                STAFF_MOBILE,
+                mobile
+        );
+
+
+        String assignedRole =
+                jdbcTemplate.queryForObject("""
+                    SELECT r.code
+                    FROM auth_identity_roles ir
+                    JOIN auth_roles r
+                        ON r.id = ir.role_id
+                    WHERE ir.identity_id = ?
+                    """,
+
+                        String.class,
+
+                        result.identityId()
+                );
+
+        assertEquals(
+                "ADMIN",
+                assignedRole
+        );
+
+        assertEquals(
+                1,
+                countStaffAccounts()
+        );
+    }
+
+
+    // TEST 2: Email-only staff account
+
+    @Test
+    void createsStaffUsingOnlyEmail() {
+
+        StaffAccountResult result = createStaff(
+
+                null,
+
+                STAFF_EMAIL,
+
+                "ADMIN"
+        );
+
+        assertNotNull(result.identityId());
+
+        String mobile = jdbcTemplate.queryForObject("""
+                SELECT mobile_number
+                FROM auth_identities
+                WHERE id = ?
+                """,
+
+                String.class,
+
+                result.identityId()
+        );
+
+        assertNull(mobile);
+
+        assertEquals(1, countStaffAccounts());
+    }
+
+
+    // TEST 3: Mobile-only staff account
+
+    @Test
+    void createsStaffUsingOnlyMobile() {
+
+        StaffAccountResult result = createStaff(
+
+                STAFF_MOBILE,
+
+                null,
+
+                "ADMIN"
+        );
+
+        assertNotNull(result.identityId());
+
+        String email = jdbcTemplate.queryForObject("""
+                SELECT email
+                FROM auth_identities
+                WHERE id = ?
+                """,
+
+                String.class,
+
+                result.identityId()
+        );
+
+        assertNull(email);
+
+        assertEquals(1, countStaffAccounts());
+    }
+
+
+    // TEST 4: Missing login identifiers
+
+    @Test
+    void rejectsMissingMobileAndEmail() {
+
+        AveraException exception = assertThrows(
+
+                AveraException.class,
+
+                () -> createStaff(
+                        null,
+                        null,
+                        "ADMIN"
+                )
+        );
+
+        assertEquals(
+                "STAFF_LOGIN_IDENTIFIER_REQUIRED",
+                exception.getCode()
+        );
+
+        assertEquals(0, countStaffAccounts());
+    }
+
+
+    // TEST 5: Duplicate normalized email
+
+    @Test
+    void rejectsDuplicateStaffEmail() {
+
+        createStaff(
+                null,
+                STAFF_EMAIL,
+                "ADMIN"
+        );
+
+
+        AveraException exception = assertThrows(
+
+                AveraException.class,
+
+                () -> createStaff(
+
+                        null,
+
+                        "NEW.STAFF@EXAMPLE.TEST",
+
+                        "ADMIN"
+                )
+        );
+
+        assertEquals(
+                "STAFF_ACCOUNT_ALREADY_EXISTS",
+                exception.getCode()
+        );
+
+        assertEquals(
+                AveraException.Kind.CONFLICT,
+                exception.getKind()
+        );
+
+        assertEquals(1, countStaffAccounts());
+    }
+
+
+    // TEST 6: Duplicate normalized mobile
+
+    @Test
+    void rejectsDuplicateStaffMobile() {
+
+        createStaff(
+                STAFF_MOBILE,
+                null,
+                "ADMIN"
+        );
+
+
+        AveraException exception = assertThrows(
+
+                AveraException.class,
+
+                () -> createStaff(
+
+                        "+1 202-555-0190",
+
+                        null,
+
+                        "ADMIN"
+                )
+        );
+
+        assertEquals(
+                "STAFF_ACCOUNT_ALREADY_EXISTS",
+                exception.getCode()
+        );
+
+        assertEquals(1, countStaffAccounts());
+    }
+
+
+    // TEST 7: Unknown creator
+
+    @Test
+    void rejectsUnauthorizedCreator() {
+
+        AveraException exception = assertThrows(
+
+                AveraException.class,
+
+                () -> staffAccountService.createStaff(
+
+                        UUID.randomUUID(),
+
+                        new StaffAccountRequest(
+
+                                STAFF_MOBILE,
+
+                                STAFF_EMAIL,
+
+                                "ADMIN"
+                        )
+                )
+        );
+
+        assertEquals(
+
+                "STAFF_CREATION_FORBIDDEN",
+
+                exception.getCode()
+        );
+
+        assertEquals(
+
+                AveraException.Kind.FORBIDDEN,
+
+                exception.getKind()
+        );
+
+        assertEquals(
+                0,
+                countStaffAccounts()
+        );
+    }
+
+
+    // TEST 8: Disabled administrator
+
+    @Test
+    void rejectsDisabledAdministrator() {
+
+        jdbcTemplate.update("""
+                UPDATE auth_identities
+                SET status = 'DISABLED'
+                WHERE id = ?
+                """,
+
+                creatorId
+        );
+
+
+        AveraException exception = assertThrows(
+
+                AveraException.class,
+
+                () -> createStaff(
+
+                        STAFF_MOBILE,
+
+                        STAFF_EMAIL,
+
+                        "ADMIN"
+                )
+        );
+
+        assertEquals(
+                "STAFF_CREATION_FORBIDDEN",
+                exception.getCode()
+        );
+
+        assertEquals(0, countStaffAccounts());
+    }
+
+
+    // TEST 9: Administrator requires password change
+
+    @Test
+    void rejectsAdministratorWithTemporaryPassword() {
+
+        jdbcTemplate.update("""
+                UPDATE auth_password_credentials
+                SET must_change_password = TRUE
+                WHERE identity_id = ?
+                """,
+
+                creatorId
+        );
+
+
+        AveraException exception = assertThrows(
+
+                AveraException.class,
+
+                () -> createStaff(
+
+                        STAFF_MOBILE,
+
+                        STAFF_EMAIL,
+
+                        "ADMIN"
+                )
+        );
+
+        assertEquals(
+                "STAFF_CREATION_FORBIDDEN",
+                exception.getCode()
+        );
+
+        assertEquals(0, countStaffAccounts());
+    }
+
+
+    // TEST 10: Prevent SUPER_ADMIN provisioning
+
+    @Test
+    void rejectsSuperAdminRoleAssignment() {
+
+        AveraException exception = assertThrows(
+
+                AveraException.class,
+
+                () -> createStaff(
+
+                        STAFF_MOBILE,
+
+                        STAFF_EMAIL,
+
+                        "SUPER_ADMIN"
+                )
+        );
+
+        assertEquals(
+                "STAFF_ROLE_NOT_ASSIGNABLE",
+                exception.getCode()
+        );
+
+        assertEquals(0, countStaffAccounts());
+    }
+
+
+    // TEST 11: Prevent global outlet-role assignment
+
+    @Test
+    void rejectsOutletScopedRoleAssignment() {
+
+        AveraException exception = assertThrows(
+
+                AveraException.class,
+
+                () -> createStaff(
+
+                        STAFF_MOBILE,
+
+                        STAFF_EMAIL,
+
+                        "CASHIER"
+                )
+        );
+
+        assertEquals(
+                "STAFF_ROLE_NOT_ASSIGNABLE",
+                exception.getCode()
+        );
+
+        assertEquals(0, countStaffAccounts());
+    }
+
+
+    // TEST 12: Reject invalid temporary password
+
+    @Test
+    void doesNotExposeTemporaryPasswordInToString() {
+
+        StaffProvisioningResult provisioning =
+                staffAccountService.createStaff(
+
+                        creatorId,
+
+                        new StaffAccountRequest(
+
+                                STAFF_MOBILE,
+
+                                STAFF_EMAIL,
+
+                                "ADMIN"
+                        )
+                );
+
+
+        String output = provisioning.toString();
+
+
+        assertFalse(
+                output.contains(
+                        provisioning.temporaryPassword()
+                )
+        );
+
+
+        assertTrue(
+                output.contains(
+                        "temporaryPassword=REDACTED"
+                )
+        );
+    }
+
+
+    // TEST 13: Rollback all account records together
+
+    @Test
+    void rollsBackStaffAccountAndCredentialsTogether() {
+
+        TransactionTemplate transactionTemplate =
+                new TransactionTemplate(
+                        transactionManager
+                );
+
+        UUID[] createdIdentityId = new UUID[1];
+
+
+        assertThrows(
+
+                IllegalStateException.class,
+
+                () -> transactionTemplate.execute(status -> {
+
+                    StaffAccountResult result = createStaff(
+
+                            STAFF_MOBILE,
+
+                            STAFF_EMAIL,
+
+                            "ADMIN"
+                    );
+
+                    createdIdentityId[0] =
+                            result.identityId();
+
+                    assertEquals(1, countStaffAccounts());
+
+                    throw new IllegalStateException(
+                            "SIMULATED_TRANSACTION_FAILURE"
+                    );
+                })
+        );
+
+
+        assertNotNull(createdIdentityId[0]);
+
+        assertEquals(0, countStaffAccounts());
+
+
+        Integer credentialCount =
+                jdbcTemplate.queryForObject("""
+                        SELECT COUNT(*)
+                        FROM auth_password_credentials
+                        WHERE identity_id = ?
+                        """,
+
+                        Integer.class,
+
+                        createdIdentityId[0]
+                );
+
+        assertEquals(0, credentialCount);
+
+
+        Integer roleCount =
+                jdbcTemplate.queryForObject("""
+                        SELECT COUNT(*)
+                        FROM auth_identity_roles
+                        WHERE identity_id = ?
+                        """,
+
+                        Integer.class,
+
+                        createdIdentityId[0]
+                );
+
+        assertEquals(0, roleCount);
+    }
+
+
+    // --------------------------------------------------
+    // Staff account helper
+    // --------------------------------------------------
+
+    private StaffAccountResult createStaff(
+
+            String mobile,
+
+            String email,
+
+            String roleCode
+    ) {
+
+        return staffAccountService.createStaff(
+
+                creatorId,
+
+                new StaffAccountRequest(
+
+                        mobile,
+
+                        email,
+
+                        roleCode
+                )
+
+        ).account();
+    }
+
+
+    private int countStaffAccounts() {
+
+        return jdbcTemplate.queryForObject("""
+                SELECT COUNT(*)
+                FROM auth_identities
+                WHERE identity_type = 'STAFF'
+                  AND (
+                      email = ?
+                      OR mobile_number = ?
+                  )
+                """,
+
+                Integer.class,
+
+                STAFF_EMAIL,
+
+                STAFF_MOBILE
+        );
+    }
+
+
+    // --------------------------------------------------
+    // Authorized administrator test fixture
+    // --------------------------------------------------
+
+    private UUID createAuthorizedAdministrator() {
+
+        UUID identityId = UUID.randomUUID();
+
+        UUID roleId = jdbcTemplate.queryForObject("""
+                SELECT id
+                FROM auth_roles
+                WHERE code = 'SUPER_ADMIN'
+                  AND is_active = TRUE
+                """,
+
+                UUID.class
+        );
+
+
+        jdbcTemplate.update("""
+                INSERT INTO auth_identities (
+
+                    id,
+                    identity_type,
+                    email,
+                    status,
+                    created_at,
+                    updated_at
+
+                ) VALUES (
+
+                    ?,
+                    'STAFF',
+                    ?,
+                    'ACTIVE',
+                    CURRENT_TIMESTAMP,
+                    CURRENT_TIMESTAMP
+                )
+                """,
+
+                identityId,
+
+                CREATOR_EMAIL
+        );
+
+
+        String encodedPassword =
+                passwordService.encodeNewPassword(
+                        "Adm!Test29Q"
+                );
+
+
+        jdbcTemplate.update("""
+                INSERT INTO auth_password_credentials (
+
+                    identity_id,
+                    identity_type,
+                    password_hash,
+                    must_change_password,
+                    password_changed_at,
+                    created_at
+
+                ) VALUES (
+
+                    ?,
+                    'STAFF',
+                    ?,
+                    FALSE,
+                    CURRENT_TIMESTAMP,
+                    CURRENT_TIMESTAMP
+                )
+                """,
+
+                identityId,
+
+                encodedPassword
+        );
+
+
+        jdbcTemplate.update("""
+                INSERT INTO auth_identity_roles (
+
+                    identity_id,
+                    role_id,
+                    identity_type,
+                    role_scope,
+                    assigned_at
+
+                ) VALUES (
+
+                    ?,
+                    ?,
+                    'STAFF',
+                    'ORGANIZATION',
+                    CURRENT_TIMESTAMP
+                )
+                """,
+
+                identityId,
+
+                roleId
+        );
+
+        return identityId;
+    }
+
+
+    // --------------------------------------------------
+    // Test data cleanup
+    // --------------------------------------------------
+
+    @AfterEach
+    void cleanup() {
+
+        if (!testDatabaseConfirmed) {
+
+            return;
+        }
+
+
+        jdbcTemplate.update("""
+                DELETE FROM auth_identity_roles
+                WHERE identity_id IN (
+
+                    SELECT id
+                    FROM auth_identities
+                    WHERE identity_type = 'STAFF'
+                      AND (
+                          email IN (?, ?)
+                          OR mobile_number = ?
+                      )
+                )
+                """,
+
+                CREATOR_EMAIL,
+
+                STAFF_EMAIL,
+
+                STAFF_MOBILE
+        );
+
+
+        jdbcTemplate.update("""
+                DELETE FROM auth_password_credentials
+                WHERE identity_id IN (
+
+                    SELECT id
+                    FROM auth_identities
+                    WHERE identity_type = 'STAFF'
+                      AND (
+                          email IN (?, ?)
+                          OR mobile_number = ?
+                      )
+                )
+                """,
+
+                CREATOR_EMAIL,
+
+                STAFF_EMAIL,
+
+                STAFF_MOBILE
+        );
+
+
+        jdbcTemplate.update("""
+                DELETE FROM auth_identities
+                WHERE identity_type = 'STAFF'
+                  AND (
+                      email IN (?, ?)
+                      OR mobile_number = ?
+                  )
+                """,
+
+                CREATOR_EMAIL,
+
+                STAFF_EMAIL,
+
+                STAFF_MOBILE
+        );
+    }
+
+    @Test
+    void doesNotExposeTemporaryPasswordInDefaultJson() {
+
+        StaffProvisioningResult provisioning =
+                staffAccountService.createStaff(
+
+                        creatorId,
+
+                        new StaffAccountRequest(
+
+                                STAFF_MOBILE,
+
+                                STAFF_EMAIL,
+
+                                "ADMIN"
+                        )
+                );
+
+        JsonMapper mapper =
+                JsonMapper.builder().build();
+
+        String json =
+                mapper.writeValueAsString(
+                        provisioning
+                );
+
+
+        assertFalse(
+                json.contains(
+                        provisioning.temporaryPassword()
+                )
+        );
+
+        assertFalse(
+                mapper.readTree(json)
+                        .has("temporaryPassword")
+        );
+    }
+
+    @Test
+    void authenticatesNewStaffWithGeneratedTemporaryPassword() {
+
+        StaffProvisioningResult provisioning =
+                staffAccountService.createStaff(
+
+                        creatorId,
+
+                        new StaffAccountRequest(
+
+                                STAFF_MOBILE,
+
+                                STAFF_EMAIL,
+
+                                "ADMIN"
+                        )
+                );
+
+
+        StaffAuthenticationResult result =
+                authenticationService.authenticate(clientAddress,
+
+                        new StaffLoginRequest(
+
+                                STAFF_EMAIL,
+
+                                provisioning.temporaryPassword()
+                        )
+                );
+
+
+        assertEquals(
+
+                provisioning.account().identityId(),
+
+                result.identityId()
+        );
+
+
+        assertEquals(
+
+                StaffAuthenticationStatus
+                        .PASSWORD_CHANGE_REQUIRED,
+
+                result.status()
+        );
+
+
+        assertTrue(
+                result.requiresPasswordChange()
+        );
+
+
+        String status = jdbcTemplate.queryForObject("""
+            SELECT status
+            FROM auth_identities
+            WHERE id = ?
+            """,
+
+                String.class,
+
+                result.identityId()
+        );
+
+
+        assertEquals(
+                "PENDING_ACTIVATION",
+                status
+        );
+    }
+
+    @Test
+    void authenticatesStaffUsingMobileNumber() {
+
+        StaffProvisioningResult provisioning =
+                staffAccountService.createStaff(
+
+                        creatorId,
+
+                        new StaffAccountRequest(
+
+                                STAFF_MOBILE,
+
+                                STAFF_EMAIL,
+
+                                "ADMIN"
+                        )
+                );
+
+
+        StaffAuthenticationResult result =
+                authenticationService.authenticate(clientAddress,
+
+                        new StaffLoginRequest(
+
+                                STAFF_MOBILE,
+
+                                provisioning.temporaryPassword()
+                        )
+                );
+
+
+        assertEquals(
+
+                provisioning.account().identityId(),
+
+                result.identityId()
+        );
+
+
+        assertTrue(
+                result.requiresPasswordChange()
+        );
+    }
+
+    @Test
+    void rejectsIncorrectStaffPassword() {
+
+        staffAccountService.createStaff(
+
+                creatorId,
+
+                new StaffAccountRequest(
+
+                        STAFF_MOBILE,
+
+                        STAFF_EMAIL,
+
+                        "ADMIN"
+                )
+        );
+
+
+        AveraException exception = assertThrows(
+
+                AveraException.class,
+
+                () -> authenticationService.authenticate(clientAddress,
+
+                        new StaffLoginRequest(
+
+                                STAFF_EMAIL,
+
+                                "WrongPass82"
+                        )
+                )
+        );
+
+
+        assertEquals(
+
+                "INVALID_CREDENTIALS",
+
+                exception.getCode()
+        );
+
+
+        assertEquals(
+
+                AveraException.Kind.UNAUTHORIZED,
+
+                exception.getKind()
+        );
+    }
+
+
+    @Test
+    void rejectsDisabledStaffWithCorrectPassword() {
+
+        StaffProvisioningResult provisioning =
+                staffAccountService.createStaff(
+
+                        creatorId,
+
+                        new StaffAccountRequest(
+
+                                STAFF_MOBILE,
+
+                                STAFF_EMAIL,
+
+                                "ADMIN"
+                        )
+                );
+
+
+        jdbcTemplate.update("""
+            UPDATE auth_identities
+            SET status = 'DISABLED'
+            WHERE id = ?
+            """,
+
+                provisioning.account().identityId()
+        );
+
+
+        AveraException exception = assertThrows(
+
+                AveraException.class,
+
+                () -> authenticationService.authenticate(clientAddress,
+
+                        new StaffLoginRequest(
+
+                                STAFF_EMAIL,
+
+                                provisioning.temporaryPassword()
+                        )
+                )
+        );
+
+
+        assertEquals(
+
+                "INVALID_CREDENTIALS",
+
+                exception.getCode()
+        );
+    }
+
+    @Test
+    void authenticatesActiveStaffWithPermanentPassword() {
+
+        StaffProvisioningResult provisioning =
+                staffAccountService.createStaff(
+
+                        creatorId,
+
+                        new StaffAccountRequest(
+
+                                STAFF_MOBILE,
+
+                                STAFF_EMAIL,
+
+                                "ADMIN"
+                        )
+                );
+
+
+        UUID identityId =
+                provisioning.account().identityId();
+
+
+        String permanentPassword = "River@82";
+
+
+        String encodedPassword =
+                passwordService.encodeNewPassword(
+                        permanentPassword
+                );
+
+
+        // Simulate completed password activation for this test.
+
+        jdbcTemplate.update("""
+            UPDATE auth_password_credentials
+
+            SET password_hash = ?,
+
+                must_change_password = FALSE,
+
+                password_changed_at = CURRENT_TIMESTAMP
+
+            WHERE identity_id = ?
+            """,
+
+                encodedPassword,
+
+                identityId
+        );
+
+
+        jdbcTemplate.update("""
+            UPDATE auth_identities
+
+            SET status = 'ACTIVE',
+
+                updated_at = CURRENT_TIMESTAMP
+
+            WHERE id = ?
+            """,
+
+                identityId
+        );
+
+
+        StaffAuthenticationResult result =
+                authenticationService.authenticate(clientAddress,
+
+                        new StaffLoginRequest(
+
+                                STAFF_EMAIL,
+
+                                permanentPassword
+                        )
+                );
+
+
+        assertEquals(
+
+                identityId,
+
+                result.identityId()
+        );
+
+
+        assertEquals(
+
+                StaffAuthenticationStatus.PASSWORD_VERIFIED,
+
+                result.status()
+        );
+
+
+        assertFalse(
+                result.requiresPasswordChange()
+        );
+
+
+        // The previous temporary password must no longer work.
+
+        AveraException exception = assertThrows(
+
+                AveraException.class,
+
+                () -> authenticationService.authenticate(clientAddress,
+
+                        new StaffLoginRequest(
+
+                                STAFF_EMAIL,
+
+                                provisioning.temporaryPassword()
+                        )
+                )
+        );
+
+
+        assertEquals(
+
+                "INVALID_CREDENTIALS",
+
+                exception.getCode()
+        );
+    }
+
+
+    @Test
+    void changesTemporaryPasswordAndActivatesStaff() {
+
+        StaffProvisioningResult provisioning =
+                provisionStaff();
+
+
+        StaffPasswordChangeResult result =
+                changeTemporaryPassword(
+
+                        provisioning,
+
+                        PERMANENT_PASSWORD
+                );
+
+
+        assertEquals(
+
+                provisioning.account().identityId(),
+
+                result.identityId()
+        );
+
+        assertEquals(
+                IdentityStatus.ACTIVE,
+                result.status()
+        );
+
+        assertFalse(
+                result.mustChangePassword()
+        );
+
+        assertNotNull(
+                result.passwordChangedAt()
+        );
+
+
+        String storedStatus =
+                jdbcTemplate.queryForObject("""
+                    SELECT status
+                    FROM auth_identities
+                    WHERE id = ?
+                    """,
+
+                        String.class,
+
+                        result.identityId()
+                );
+
+        assertEquals("ACTIVE", storedStatus);
+
+
+        Boolean mustChangePassword =
+                jdbcTemplate.queryForObject("""
+                    SELECT must_change_password
+                    FROM auth_password_credentials
+                    WHERE identity_id = ?
+                    """,
+
+                        Boolean.class,
+
+                        result.identityId()
+                );
+
+        assertEquals(false, mustChangePassword);
+
+
+        String storedHash =
+                jdbcTemplate.queryForObject("""
+                    SELECT password_hash
+                    FROM auth_password_credentials
+                    WHERE identity_id = ?
+                    """,
+
+                        String.class,
+
+                        result.identityId()
+                );
+
+
+        assertTrue(
+
+                passwordService.matches(
+
+                        PERMANENT_PASSWORD,
+
+                        storedHash
+                )
+        );
+
+        assertFalse(
+
+                passwordService.matches(
+
+                        provisioning.temporaryPassword(),
+
+                        storedHash
+                )
+        );
+
+
+        StaffAuthenticationResult login =
+                authenticationService.authenticate(clientAddress,
+
+                        new StaffLoginRequest(
+
+                                STAFF_EMAIL,
+
+                                PERMANENT_PASSWORD
+                        )
+                );
+
+
+        assertEquals(
+
+                StaffAuthenticationStatus.PASSWORD_VERIFIED,
+
+                login.status()
+        );
+
+        assertFalse(
+                login.requiresPasswordChange()
+        );
+    }
+
+    @Test
+    void rejectsOldTemporaryPasswordAfterChange() {
+
+        StaffProvisioningResult provisioning =
+                provisionStaff();
+
+
+        changeTemporaryPassword(
+
+                provisioning,
+
+                PERMANENT_PASSWORD
+        );
+
+
+        AveraException exception = assertThrows(
+
+                AveraException.class,
+
+                () -> authenticationService.authenticate(clientAddress,
+
+                        new StaffLoginRequest(
+
+                                STAFF_EMAIL,
+
+                                provisioning.temporaryPassword()
+                        )
+                )
+        );
+
+
+        assertEquals(
+
+                "INVALID_CREDENTIALS",
+
+                exception.getCode()
+        );
+    }
+
+    @Test
+    void rejectsPasswordChangeWithIncorrectCurrentPassword() {
+
+        StaffProvisioningResult provisioning =
+                provisionStaff();
+
+
+        AveraException exception = assertThrows(
+
+                AveraException.class,
+
+                () -> passwordChangeService.changePassword(clientAddress,
+
+                        new StaffPasswordChangeRequest(
+
+                                STAFF_EMAIL,
+
+                                "WrongPass82",
+
+                                PERMANENT_PASSWORD
+                        )
+                )
+        );
+
+
+        assertEquals(
+
+                "INVALID_CREDENTIALS",
+
+                exception.getCode()
+        );
+
+
+        assertPendingActivation(
+                provisioning.account().identityId()
+        );
+    }
+
+    @Test
+    void rejectsNewPasswordViolatingPasswordPolicy() {
+
+        StaffProvisioningResult provisioning =
+                provisionStaff();
+
+
+        AveraException exception = assertThrows(
+
+                AveraException.class,
+
+                () -> changeTemporaryPassword(
+
+                        provisioning,
+
+                        "short12"
+                )
+        );
+
+
+        assertEquals(
+
+                "INVALID_PASSWORD",
+
+                exception.getCode()
+        );
+
+
+        assertPendingActivation(
+                provisioning.account().identityId()
+        );
+
+
+        StaffAuthenticationResult login =
+                authenticationService.authenticate(clientAddress,
+
+                        new StaffLoginRequest(
+
+                                STAFF_EMAIL,
+
+                                provisioning.temporaryPassword()
+                        )
+                );
+
+
+        assertTrue(
+                login.requiresPasswordChange()
+        );
+    }
+
+    @Test
+    void rejectsReuseOfCurrentTemporaryPassword() {
+
+        StaffProvisioningResult provisioning =
+                provisionStaff();
+
+
+        AveraException exception = assertThrows(
+
+                AveraException.class,
+
+                () -> changeTemporaryPassword(
+
+                        provisioning,
+
+                        provisioning.temporaryPassword()
+                )
+        );
+
+
+        assertEquals(
+
+                "PASSWORD_REUSE_NOT_ALLOWED",
+
+                exception.getCode()
+        );
+
+
+        assertPendingActivation(
+                provisioning.account().identityId()
+        );
+    }
+
+    @Test
+    void rejectsMandatoryPasswordChangeWhenNotRequired() {
+
+        StaffProvisioningResult provisioning =
+                provisionStaff();
+
+
+        changeTemporaryPassword(
+
+                provisioning,
+
+                PERMANENT_PASSWORD
+        );
+
+
+        AveraException exception = assertThrows(
+
+                AveraException.class,
+
+                () -> passwordChangeService.changePassword(clientAddress,
+
+                        new StaffPasswordChangeRequest(
+
+                                STAFF_EMAIL,
+
+                                PERMANENT_PASSWORD,
+
+                                ALTERNATE_PASSWORD
+                        )
+                )
+        );
+
+
+        assertEquals(
+
+                "PASSWORD_CHANGE_NOT_REQUIRED",
+
+                exception.getCode()
+        );
+    }
+
+
+    @Test
+    void rejectsPasswordChangeForDisabledStaff() {
+
+        StaffProvisioningResult provisioning =
+                provisionStaff();
+
+
+        jdbcTemplate.update("""
+            UPDATE auth_identities
+            SET status = 'DISABLED'
+            WHERE id = ?
+            """,
+
+                provisioning.account().identityId()
+        );
+
+
+        AveraException exception = assertThrows(
+
+                AveraException.class,
+
+                () -> changeTemporaryPassword(
+
+                        provisioning,
+
+                        PERMANENT_PASSWORD
+                )
+        );
+
+
+        assertEquals(
+
+                "INVALID_CREDENTIALS",
+
+                exception.getCode()
+        );
+    }
+
+    @Test
+    void allowsMandatoryPasswordChangeForActiveStaff() {
+
+        StaffProvisioningResult provisioning =
+                provisionStaff();
+
+
+        // Simulate an active employee after an admin password reset.
+
+        jdbcTemplate.update("""
+            UPDATE auth_identities
+            SET status = 'ACTIVE'
+            WHERE id = ?
+            """,
+
+                provisioning.account().identityId()
+        );
+
+
+        StaffPasswordChangeResult result =
+                changeTemporaryPassword(
+
+                        provisioning,
+
+                        PERMANENT_PASSWORD
+                );
+
+
+        assertEquals(
+
+                IdentityStatus.ACTIVE,
+
+                result.status()
+        );
+
+
+        assertFalse(
+                result.mustChangePassword()
+        );
+    }
+
+    @Test
+    void resetsActiveStaffPasswordSuccessfully() {
+
+        StaffProvisioningResult provisioning =
+                provisionStaff();
+
+        changeTemporaryPassword(
+                provisioning,
+                PERMANENT_PASSWORD
+        );
+
+        UUID identityId =
+                provisioning.account().identityId();
+
+
+        StaffPasswordResetResult result =
+                passwordResetService.resetPassword(
+
+                        creatorId,
+
+                        identityId
+                );
+
+
+        assertEquals(identityId, result.identityId());
+
+        assertEquals(IdentityStatus.ACTIVE, result.status());
+
+        assertTrue(result.mustChangePassword());
+
+        assertNotNull(result.resetAt());
+
+        assertEquals(15, result.temporaryPassword().length());
+
+
+        String storedHash =
+                jdbcTemplate.queryForObject("""
+                    SELECT password_hash
+                    FROM auth_password_credentials
+                    WHERE identity_id = ?
+                    """,
+                        String.class,
+                        identityId
+                );
+
+
+        assertNotEquals(
+                result.temporaryPassword(),
+                storedHash
+        );
+
+        assertTrue(
+                passwordService.matches(
+                        result.temporaryPassword(),
+                        storedHash
+                )
+        );
+
+        assertFalse(
+                passwordService.matches(
+                        PERMANENT_PASSWORD,
+                        storedHash
+                )
+        );
+
+
+        // The previous permanent password must be rejected.
+
+        AveraException exception = assertThrows(
+
+                AveraException.class,
+
+                () -> authenticationService.authenticate(clientAddress,
+                        new StaffLoginRequest(
+                                STAFF_EMAIL,
+                                PERMANENT_PASSWORD
+                        )
+                )
+        );
+
+        assertEquals(
+                "INVALID_CREDENTIALS",
+                exception.getCode()
+        );
+
+
+        // The new temporary password must be accepted.
+
+        StaffAuthenticationResult login =
+                authenticationService.authenticate(clientAddress,
+                        new StaffLoginRequest(
+                                STAFF_EMAIL,
+                                result.temporaryPassword()
+                        )
+                );
+
+        assertEquals(
+                StaffAuthenticationStatus.PASSWORD_CHANGE_REQUIRED,
+                login.status()
+        );
+
+
+        // Employee completes mandatory password change again.
+
+        StaffPasswordChangeResult passwordChange =
+                passwordChangeService.changePassword(clientAddress,
+                        new StaffPasswordChangeRequest(
+                                STAFF_EMAIL,
+                                result.temporaryPassword(),
+                                ALTERNATE_PASSWORD
+                        )
+                );
+
+        assertEquals(
+                IdentityStatus.ACTIVE,
+                passwordChange.status()
+        );
+
+        assertFalse(passwordChange.mustChangePassword());
+
+
+        StaffAuthenticationResult finalLogin =
+                authenticationService.authenticate(clientAddress,
+                        new StaffLoginRequest(
+                                STAFF_EMAIL,
+                                ALTERNATE_PASSWORD
+                        )
+                );
+
+        assertEquals(
+                StaffAuthenticationStatus.PASSWORD_VERIFIED,
+                finalLogin.status()
+        );
+    }
+
+
+    @Test
+    void resetsPendingStaffTemporaryPassword() {
+
+        StaffProvisioningResult provisioning =
+                provisionStaff();
+
+        UUID identityId =
+                provisioning.account().identityId();
+
+
+        StaffPasswordResetResult result =
+                passwordResetService.resetPassword(
+                        creatorId,
+                        identityId
+                );
+
+
+        assertEquals(
+                IdentityStatus.PENDING_ACTIVATION,
+                result.status()
+        );
+
+        assertTrue(result.mustChangePassword());
+
+        assertNotEquals(
+                provisioning.temporaryPassword(),
+                result.temporaryPassword()
+        );
+
+        assertPendingActivation(identityId);
+
+
+        AveraException exception = assertThrows(
+
+                AveraException.class,
+
+                () -> authenticationService.authenticate(clientAddress,
+                        new StaffLoginRequest(
+                                STAFF_EMAIL,
+                                provisioning.temporaryPassword()
+                        )
+                )
+        );
+
+        assertEquals(
+                "INVALID_CREDENTIALS",
+                exception.getCode()
+        );
+
+
+        StaffAuthenticationResult login =
+                authenticationService.authenticate(clientAddress,
+                        new StaffLoginRequest(
+                                STAFF_EMAIL,
+                                result.temporaryPassword()
+                        )
+                );
+
+        assertTrue(login.requiresPasswordChange());
+    }
+
+    @Test
+    void rejectsPasswordResetForDisabledStaff() {
+
+        StaffProvisioningResult provisioning =
+                provisionStaff();
+
+        UUID identityId =
+                provisioning.account().identityId();
+
+
+        jdbcTemplate.update("""
+            UPDATE auth_identities
+            SET status = 'DISABLED'
+            WHERE id = ?
+            """,
+                identityId
+        );
+
+
+        AveraException exception = assertThrows(
+
+                AveraException.class,
+
+                () -> passwordResetService.resetPassword(
+                        creatorId,
+                        identityId
+                )
+        );
+
+        assertEquals(
+                "STAFF_ACCOUNT_UNAVAILABLE",
+                exception.getCode()
+        );
+    }
+
+
+    @Test
+    void rejectsUnauthorizedPasswordReset() {
+
+        StaffProvisioningResult provisioning =
+                provisionStaff();
+
+
+        AveraException exception = assertThrows(
+
+                AveraException.class,
+
+                () -> passwordResetService.resetPassword(
+                        UUID.randomUUID(),
+                        provisioning.account().identityId()
+                )
+        );
+
+        assertEquals(
+                "STAFF_PASSWORD_RESET_FORBIDDEN",
+                exception.getCode()
+        );
+
+        assertEquals(
+                AveraException.Kind.FORBIDDEN,
+                exception.getKind()
+        );
+    }
+
+    @Test
+    void rejectsAdministratorSelfPasswordReset() {
+
+        AveraException exception = assertThrows(
+
+                AveraException.class,
+
+                () -> passwordResetService.resetPassword(
+                        creatorId,
+                        creatorId
+                )
+        );
+
+        assertEquals(
+                "STAFF_PASSWORD_RESET_FORBIDDEN",
+                exception.getCode()
+        );
+    }
+
+    @Test
+    void rejectsPasswordResetForAnotherSuperAdmin() {
+
+        StaffProvisioningResult provisioning =
+                provisionStaff();
+
+        UUID targetId =
+                provisioning.account().identityId();
+
+
+        // Assign SUPER_ADMIN exclusively for this test.
+
+        UUID superAdminRoleId =
+                jdbcTemplate.queryForObject("""
+                    SELECT id
+                    FROM auth_roles
+                    WHERE code = 'SUPER_ADMIN'
+                    """,
+                        UUID.class
+                );
+
+
+        jdbcTemplate.update("""
+            UPDATE auth_identity_roles
+            SET role_id = ?
+            WHERE identity_id = ?
+            """,
+                superAdminRoleId,
+                targetId
+        );
+
+
+        AveraException exception = assertThrows(
+
+                AveraException.class,
+
+                () -> passwordResetService.resetPassword(
+                        creatorId,
+                        targetId
+                )
+        );
+
+        assertEquals(
+                "STAFF_PASSWORD_RESET_FORBIDDEN",
+                exception.getCode()
+        );
+    }
+
+    @Test
+    void rejectsPasswordResetByRestrictedAdministrator() {
+
+        StaffProvisioningResult provisioning =
+                provisionStaff();
+
+
+        jdbcTemplate.update("""
+            UPDATE auth_password_credentials
+            SET must_change_password = TRUE
+            WHERE identity_id = ?
+            """,
+                creatorId
+        );
+
+
+        AveraException exception = assertThrows(
+
+                AveraException.class,
+
+                () -> passwordResetService.resetPassword(
+                        creatorId,
+                        provisioning.account().identityId()
+                )
+        );
+
+        assertEquals(
+                "STAFF_PASSWORD_RESET_FORBIDDEN",
+                exception.getCode()
+        );
+    }
+
+
+    @Test
+    void rejectsPasswordResetForUnknownStaff() {
+
+        AveraException exception = assertThrows(
+
+                AveraException.class,
+
+                () -> passwordResetService.resetPassword(
+                        creatorId,
+                        UUID.randomUUID()
+                )
+        );
+
+        assertEquals(
+                "STAFF_ACCOUNT_NOT_FOUND",
+                exception.getCode()
+        );
+
+        assertEquals(
+                AveraException.Kind.NOT_FOUND,
+                exception.getKind()
+        );
+    }
+
+    @Test
+    void rollsBackPasswordResetOnTransactionFailure() {
+
+        StaffProvisioningResult provisioning =
+                provisionStaff();
+
+        UUID identityId =
+                provisioning.account().identityId();
+
+        changeTemporaryPassword(
+                provisioning,
+                PERMANENT_PASSWORD
+        );
+
+
+        TransactionTemplate transactionTemplate =
+                new TransactionTemplate(
+                        transactionManager
+                );
+
+        String[] generatedPassword = new String[1];
+
+
+        assertThrows(
+
+                IllegalStateException.class,
+
+                () -> transactionTemplate.execute(status -> {
+
+                    StaffPasswordResetResult result =
+                            passwordResetService.resetPassword(
+                                    creatorId,
+                                    identityId
+                            );
+
+                    generatedPassword[0] =
+                            result.temporaryPassword();
+
+                    throw new IllegalStateException(
+                            "SIMULATED_TRANSACTION_FAILURE"
+                    );
+                })
+        );
+
+
+        assertNotNull(generatedPassword[0]);
+
+
+        // Existing password should remain valid after rollback.
+
+        StaffAuthenticationResult login =
+                authenticationService.authenticate(clientAddress,
+                        new StaffLoginRequest(
+                                STAFF_EMAIL,
+                                PERMANENT_PASSWORD
+                        )
+                );
+
+        assertEquals(
+                StaffAuthenticationStatus.PASSWORD_VERIFIED,
+                login.status()
+        );
+
+        assertFalse(login.requiresPasswordChange());
+
+
+        // Rolled-back temporary password must be invalid.
+
+        AveraException exception = assertThrows(
+
+                AveraException.class,
+
+                () -> authenticationService.authenticate(clientAddress,
+                        new StaffLoginRequest(
+                                STAFF_EMAIL,
+                                generatedPassword[0]
+                        )
+                )
+        );
+
+        assertEquals(
+                "INVALID_CREDENTIALS",
+                exception.getCode()
+        );
+    }
+
+
+
+
+    @Test
+    void allowsOnlyOneConcurrentTemporaryPasswordChange()
+            throws Exception {
+
+        StaffProvisioningResult provisioning =
+                provisionStaff();
+
+
+        try (var executor =
+                     Executors.newFixedThreadPool(2)) {
+
+            CountDownLatch ready =
+                    new CountDownLatch(2);
+
+            CountDownLatch start =
+                    new CountDownLatch(1);
+
+
+            Callable<String> operation = () -> {
+
+                ready.countDown();
+
+                if (!start.await(10, TimeUnit.SECONDS)) {
+
+                    throw new IllegalStateException(
+                            "Concurrent test start timeout"
+                    );
+                }
+
+
+                try {
+
+                    changeTemporaryPassword(
+
+                            provisioning,
+
+                            PERMANENT_PASSWORD
+                    );
+
+                    return "SUCCESS";
+
+                } catch (AveraException ex) {
+
+                    return ex.getCode();
+                }
+            };
+
+
+            var first = executor.submit(operation);
+
+            var second = executor.submit(operation);
+
+
+            boolean bothReady =
+                    ready.await(10, TimeUnit.SECONDS);
+
+            start.countDown();
+
+            assertTrue(bothReady);
+
+
+            String firstResult =
+                    first.get(20, TimeUnit.SECONDS);
+
+            String secondResult =
+                    second.get(20, TimeUnit.SECONDS);
+
+
+            List<String> results =
+                    java.util.stream.Stream.of(
+
+                            firstResult,
+
+                            secondResult
+
+                    ).sorted().toList();
+
+
+            assertEquals(
+
+                    List.of(
+                            "INVALID_CREDENTIALS",
+                            "SUCCESS"
+                    ),
+
+                    results
+            );
+        }
+
+
+        StaffAuthenticationResult login =
+                authenticationService.authenticate(clientAddress,
+
+                        new StaffLoginRequest(
+
+                                STAFF_EMAIL,
+
+                                PERMANENT_PASSWORD
+                        )
+                );
+
+
+        assertEquals(
+
+                StaffAuthenticationStatus.PASSWORD_VERIFIED,
+
+                login.status()
+        );
+
+
+        assertFalse(
+                login.requiresPasswordChange()
+        );
+    }
+
+
+
+
+
+    private StaffProvisioningResult provisionStaff() {
+
+        return staffAccountService.createStaff(
+
+                creatorId,
+
+                new StaffAccountRequest(
+
+                        STAFF_MOBILE,
+
+                        STAFF_EMAIL,
+
+                        "ADMIN"
+                )
+        );
+    }
+
+
+    private StaffPasswordChangeResult changeTemporaryPassword(
+
+            StaffProvisioningResult provisioning,
+
+            String newPassword
+    ) {
+
+        return passwordChangeService.changePassword(
+
+                clientAddress,
+
+                new StaffPasswordChangeRequest(
+
+                        STAFF_EMAIL,
+
+                        provisioning.temporaryPassword(),
+
+                        newPassword
+                )
+        );
+    }
+
+
+    private void assertPendingActivation(UUID identityId) {
+
+        String status = jdbcTemplate.queryForObject("""
+            SELECT status
+            FROM auth_identities
+            WHERE id = ?
+            """,
+
+                String.class,
+
+                identityId
+        );
+
+        Boolean mustChangePassword =
+                jdbcTemplate.queryForObject("""
+                    SELECT must_change_password
+                    FROM auth_password_credentials
+                    WHERE identity_id = ?
+                    """,
+
+                        Boolean.class,
+
+                        identityId
+                );
+
+        assertEquals("PENDING_ACTIVATION", status);
+
+        assertEquals(true, mustChangePassword);
+    }
+
+    @Test
+    void sharesRateLimitAcrossLoginAndPasswordChange() {
+
+        StaffProvisioningResult provisioning =
+                provisionStaff();
+
+
+        // Consume all 10 available authentication attempts.
+
+        for (int i = 0; i < 10; i++) {
+
+            String identifier = i % 2 == 0
+
+                    ? STAFF_EMAIL
+
+                    : STAFF_MOBILE;
+
+
+            AveraException exception = assertThrows(
+
+                    AveraException.class,
+
+                    () -> authenticationService.authenticate(
+
+                            clientAddress,
+
+                            new StaffLoginRequest(
+
+                                    identifier,
+
+                                    "WrongPass82"
+                            )
+                    )
+            );
+
+
+            assertEquals(
+
+                    "INVALID_CREDENTIALS",
+
+                    exception.getCode()
+            );
+        }
+
+
+        // Even the correct password is temporarily restricted.
+
+        AveraException loginException = assertThrows(
+
+                AveraException.class,
+
+                () -> authenticationService.authenticate(
+
+                        clientAddress,
+
+                        new StaffLoginRequest(
+
+                                STAFF_EMAIL,
+
+                                provisioning.temporaryPassword()
+                        )
+                )
+        );
+
+        assertEquals(
+
+                "STAFF_LOGIN_RATE_LIMITED",
+
+                loginException.getCode()
+        );
+
+
+        // Mandatory password change must also be restricted.
+
+        AveraException changeException = assertThrows(
+
+                AveraException.class,
+
+                () -> changeTemporaryPassword(
+
+                        provisioning,
+
+                        PERMANENT_PASSWORD
+                )
+        );
+
+        assertEquals(
+
+                "STAFF_LOGIN_RATE_LIMITED",
+
+                changeException.getCode()
+        );
+
+
+        // Account has not been permanently disabled.
+
+        assertPendingActivation(
+                provisioning.account().identityId()
+        );
+    }
+
+    private org.springframework.test.web.servlet.ResultActions
+    performStaffLogin(String password) throws Exception {
+
+        String json = JsonMapper.builder().build()
+
+                .writeValueAsString(
+
+                        new StaffLoginRequest(
+                                STAFF_EMAIL,
+                                password
+                        )
+                );
+
+
+        return mockMvc.perform(
+
+                post("/api/v1/auth/staff/login")
+
+                        .with(request -> {
+
+                            request.setRemoteAddr(
+                                    clientAddress.getHostAddress()
+                            );
+
+                            return request;
+                        })
+
+                        .contentType("application/json")
+
+                        .content(json)
+
+        ).andExpect(result -> {
+
+            int status =
+                    result.getResponse().getStatus();
+
+
+            if (status >= 400) {
+
+                jsonPath("$.accessToken")
+                        .doesNotExist()
+                        .match(result);
+
+                jsonPath("$.refreshToken")
+                        .doesNotExist()
+                        .match(result);
+            }
+
+
+            assertNull(
+                    result.getRequest().getSession(false)
+            );
+        });
+    }
+
+    @Test
+    void completesStaffActivationThroughHttpApis()
+            throws Exception {
+
+        StaffProvisioningResult provisioning =
+                provisionStaff();
+
+
+        UUID expectedIdentityId =
+                provisioning.account().identityId();
+
+
+        // 1. Login using generated temporary password.
+
+        performStaffLogin(
+                provisioning.temporaryPassword()
+        )
+
+                .andExpect(status().isOk())
+
+                .andExpect(jsonPath("$.status")
+                        .value("PASSWORD_CHANGE_REQUIRED"))
+
+                .andExpect(jsonPath("$.mustChangePassword")
+                        .value(true))
+
+                .andExpect(jsonPath("$.sessionIssued")
+                        .value(false))
+
+                .andExpect(jsonPath("$.accessToken")
+                        .doesNotExist())
+
+                .andExpect(jsonPath("$.tokenType")
+                        .doesNotExist())
+
+                .andExpect(jsonPath("$.expiresIn")
+                        .doesNotExist())
+
+                .andExpect(jsonPath("$.refreshToken")
+                        .doesNotExist())
+
+                .andExpect(header().string(
+                        "Cache-Control",
+                        containsString("no-store")
+                ));
+
+
+        // 2. Complete mandatory password change.
+
+        performStaffPasswordChange(
+
+                provisioning.temporaryPassword(),
+
+                PERMANENT_PASSWORD
+
+        )
+
+                .andExpect(status().isOk())
+
+                .andExpect(jsonPath("$.status")
+                        .value("PASSWORD_CHANGED"))
+
+                .andExpect(jsonPath("$.accountStatus")
+                        .value("ACTIVE"))
+
+                .andExpect(jsonPath("$.mustChangePassword")
+                        .value(false))
+
+                .andExpect(jsonPath("$.sessionIssued")
+                        .value(false))
+
+                .andExpect(jsonPath("$.accessToken")
+                        .doesNotExist())
+
+                .andExpect(jsonPath("$.refreshToken")
+                        .doesNotExist())
+
+                .andExpect(header().string(
+                        "Cache-Control",
+                        containsString("no-store")
+                ));
+
+
+        // 3. Old temporary password must be rejected.
+
+        performStaffLogin(
+                provisioning.temporaryPassword()
+        )
+
+                .andExpect(status().isUnauthorized())
+
+                .andExpect(jsonPath("$.code")
+                        .value("INVALID_CREDENTIALS"))
+
+                .andExpect(jsonPath("$.accessToken")
+                        .doesNotExist());
+
+
+        // 4. Login using new permanent password.
+
+        MvcResult result =
+                performStaffLogin(PERMANENT_PASSWORD)
+
+                        .andExpect(status().isOk())
+
+                        .andExpect(jsonPath("$.status")
+                                .value("PASSWORD_VERIFIED"))
+
+                        .andExpect(jsonPath("$.mustChangePassword")
+                                .value(false))
+
+                        .andExpect(jsonPath("$.sessionIssued")
+                                .value(false))
+
+                        .andExpect(jsonPath("$.accessToken")
+                                .isNotEmpty())
+
+                        .andExpect(jsonPath("$.tokenType")
+                                .value("Bearer"))
+
+                        .andExpect(jsonPath("$.expiresIn")
+                                .value(900))
+
+                        .andExpect(jsonPath("$.refreshToken")
+                                .doesNotExist())
+
+                        .andExpect(jsonPath("$.identityId")
+                                .doesNotExist())
+
+                        .andExpect(header().string(
+                                "Cache-Control",
+                                containsString("no-store")
+                        ))
+
+                        .andExpect(response ->
+                                assertNull(
+                                        response.getRequest()
+                                                .getSession(false)
+                                )
+                        )
+
+                        .andReturn();
+
+
+        // 5. Extract the issued access token.
+
+        JsonMapper mapper =
+                JsonMapper.builder().build();
+
+
+        String responseBody =
+                result.getResponse()
+                        .getContentAsString();
+
+
+        String accessToken =
+                mapper.readTree(responseBody)
+                        .get("accessToken")
+                        .asText();
+
+
+        assertNotNull(accessToken);
+
+        assertFalse(accessToken.isBlank());
+
+
+        // 6. Verify JWT signature and claims.
+
+        Jwt decoded =
+                jwtDecoder.decode(accessToken);
+
+
+        assertEquals(
+
+                expectedIdentityId.toString(),
+
+                decoded.getSubject()
+        );
+
+
+        assertEquals(
+
+                "STAFF",
+
+                decoded.getClaimAsString("identity_type")
+        );
+
+
+        assertEquals(
+
+                "access",
+
+                decoded.getClaimAsString("token_use")
+        );
+
+
+        assertEquals(
+
+                "avera-test",
+
+                decoded.getClaimAsString("iss")
+        );
+
+
+        assertEquals(
+
+                List.of("avera-api-test"),
+
+                decoded.getAudience()
+        );
+
+
+        assertEquals(
+
+                "RS256",
+
+                decoded.getHeaders().get("alg")
+        );
+
+
+        assertNotNull(decoded.getId());
+
+        assertNotNull(decoded.getIssuedAt());
+
+        assertNotNull(decoded.getExpiresAt());
+
+
+        assertEquals(
+
+                900L,
+
+                java.time.Duration.between(
+
+                        decoded.getIssuedAt(),
+
+                        decoded.getExpiresAt()
+
+                ).getSeconds()
+        );
+
+
+        assertEquals(
+
+                decoded.getId(),
+
+                UUID.fromString(decoded.getId()).toString()
+        );
+    }
+
+    @Test
+    void enforcesStaffLoginRateLimitThroughHttp()
+            throws Exception {
+
+        StaffProvisioningResult provisioning =
+                provisionStaff();
+
+
+        for (int i = 0; i < 10; i++) {
+
+            performStaffLogin("WrongPass82")
+
+                    .andExpect(status().isUnauthorized())
+
+                    .andExpect(jsonPath("$.code")
+                            .value("INVALID_CREDENTIALS"))
+
+                    .andExpect(jsonPath("$.accessToken")
+                            .doesNotExist());
+        }
+
+
+        performStaffLogin(
+                provisioning.temporaryPassword()
+        )
+
+                .andExpect(status().isTooManyRequests())
+
+                .andExpect(jsonPath("$.code")
+                        .value("STAFF_LOGIN_RATE_LIMITED"))
+
+                .andExpect(jsonPath("$.accessToken")
+                        .doesNotExist());
+
+
+        performStaffPasswordChange(
+
+                provisioning.temporaryPassword(),
+
+                PERMANENT_PASSWORD
+
+        )
+
+                .andExpect(status().isTooManyRequests())
+
+                .andExpect(jsonPath("$.code")
+                        .value("STAFF_LOGIN_RATE_LIMITED"))
+
+                .andExpect(jsonPath("$.accessToken")
+                        .doesNotExist());
+
+
+        assertPendingActivation(
+                provisioning.account().identityId()
+        );
+    }
+
+    private org.springframework.test.web.servlet.ResultActions
+    performStaffPasswordChange(
+
+            String currentPassword,
+
+            String newPassword
+
+    ) throws Exception {
+
+        String json = JsonMapper.builder().build()
+
+                .writeValueAsString(
+
+                        new StaffPasswordChangeRequest(
+
+                                STAFF_EMAIL,
+
+                                currentPassword,
+
+                                newPassword
+                        )
+                );
+
+        return mockMvc.perform(
+
+                post("/api/v1/auth/staff/password/change")
+
+                        .with(request -> {
+
+                            request.setRemoteAddr(
+                                    clientAddress.getHostAddress()
+                            );
+
+                            return request;
+                        })
+
+                        .contentType("application/json")
+
+                        .content(json)
+        );
+    }
+
+    @Test
+    void maintainsCustomerAndStaffAuthenticationIsolation() {
+
+        UUID customerIdentityId = UUID.randomUUID();
+
+        jdbcTemplate.update("""
+            INSERT INTO auth_identities (
+                id,
+                identity_type,
+                mobile_number,
+                mobile_verified_at,
+                status,
+                created_at,
+                updated_at
+            )
+            VALUES (
+                ?,
+                'CUSTOMER',
+                ?,
+                CURRENT_TIMESTAMP,
+                'ACTIVE',
+                CURRENT_TIMESTAMP,
+                CURRENT_TIMESTAMP
+            )
+            """,
+                customerIdentityId,
+                STAFF_MOBILE
+        );
+
+        try {
+
+            // Customer identity alone cannot authenticate as staff.
+
+            AveraException exception = assertThrows(
+
+                    AveraException.class,
+
+                    () -> authenticationService.authenticate(
+
+                            clientAddress,
+
+                            new StaffLoginRequest(
+                                    STAFF_MOBILE,
+                                    PERMANENT_PASSWORD
+                            )
+                    )
+            );
+
+            assertEquals(
+                    "INVALID_CREDENTIALS",
+                    exception.getCode()
+            );
+
+
+            // Create a separate staff identity using the same mobile.
+
+            StaffProvisioningResult provisioning =
+                    provisionStaff();
+
+            assertNotEquals(
+                    customerIdentityId,
+                    provisioning.account().identityId()
+            );
+
+
+            // Authentication must resolve the STAFF identity.
+
+            StaffAuthenticationResult result =
+                    authenticationService.authenticate(
+
+                            clientAddress,
+
+                            new StaffLoginRequest(
+                                    STAFF_MOBILE,
+                                    provisioning.temporaryPassword()
+                            )
+                    );
+
+            assertEquals(
+                    provisioning.account().identityId(),
+                    result.identityId()
+            );
+
+            assertTrue(result.requiresPasswordChange());
+
+        } finally {
+
+            jdbcTemplate.update("""
+                DELETE FROM auth_identities
+                WHERE id = ?
+                  AND identity_type = 'CUSTOMER'
+                """,
+                    customerIdentityId
+            );
+        }
+    }
+
+
+    @Test
+    void rejectsStaffManagementByOrdinaryAdministrator() {
+
+        StaffProvisioningResult provisioning =
+                provisionStaff();
+
+
+        UUID adminRoleId = jdbcTemplate.queryForObject("""
+            SELECT id
+            FROM auth_roles
+            WHERE code = 'ADMIN'
+            """,
+                UUID.class
+        );
+
+
+        // Remove the test creator's SUPER_ADMIN privileges.
+
+        jdbcTemplate.update("""
+            UPDATE auth_identity_roles
+            SET role_id = ?
+            WHERE identity_id = ?
+            """,
+                adminRoleId,
+                creatorId
+        );
+
+
+        // Attempt unauthorized account creation.
+
+        AveraException creationException = assertThrows(
+
+                AveraException.class,
+
+                () -> staffAccountService.createStaff(
+
+                        creatorId,
+
+                        new StaffAccountRequest(
+                                STAFF_MOBILE,
+                                STAFF_EMAIL,
+                                "ADMIN"
+                        )
+                )
+        );
+
+        assertEquals(
+                "STAFF_CREATION_FORBIDDEN",
+                creationException.getCode()
+        );
+
+
+        // Attempt unauthorized password reset.
+
+        AveraException resetException = assertThrows(
+
+                AveraException.class,
+
+                () -> passwordResetService.resetPassword(
+
+                        creatorId,
+
+                        provisioning.account().identityId()
+                )
+        );
+
+        assertEquals(
+                "STAFF_PASSWORD_RESET_FORBIDDEN",
+                resetException.getCode()
+        );
+
+
+        // Verify that the rejected reset did not modify the password.
+
+        StaffAuthenticationResult result =
+                authenticationService.authenticate(
+
+                        clientAddress,
+
+                        new StaffLoginRequest(
+                                STAFF_EMAIL,
+                                provisioning.temporaryPassword()
+                        )
+                );
+
+        assertTrue(result.requiresPasswordChange());
+    }
+
+
+    @Test
+    void protectsGeneratedResetPasswordFromAccidentalExposure() {
+
+        StaffProvisioningResult provisioning =
+                provisionStaff();
+
+
+        StaffPasswordResetResult result =
+                passwordResetService.resetPassword(
+
+                        creatorId,
+
+                        provisioning.account().identityId()
+                );
+
+
+        String temporaryPassword =
+                result.temporaryPassword();
+
+        assertNotNull(temporaryPassword);
+
+        assertEquals(15, temporaryPassword.length());
+
+
+        // Verify normal object logging is redacted.
+
+        assertFalse(
+                result.toString().contains(temporaryPassword)
+        );
+
+        assertTrue(
+                result.toString().contains(
+                        "temporaryPassword=REDACTED"
+                )
+        );
+
+
+        // Verify default JSON serialization is redacted.
+
+        JsonMapper mapper = JsonMapper.builder().build();
+
+        String json = mapper.writeValueAsString(result);
+
+        assertFalse(
+                json.contains(temporaryPassword)
+        );
+
+        assertFalse(
+                mapper.readTree(json)
+                        .has("temporaryPassword")
+        );
+    }
+
+
+    @Test
+    void countsSuccessfulAuthenticationAttemptsTowardsRateLimit() {
+
+        StaffProvisioningResult provisioning =
+                provisionStaff();
+
+
+        for (int i = 0; i < 10; i++) {
+
+            StaffAuthenticationResult result =
+                    authenticationService.authenticate(
+
+                            clientAddress,
+
+                            new StaffLoginRequest(
+                                    STAFF_EMAIL,
+                                    provisioning.temporaryPassword()
+                            )
+                    );
+
+            assertTrue(result.requiresPasswordChange());
+        }
+
+
+        AveraException exception = assertThrows(
+
+                AveraException.class,
+
+                () -> authenticationService.authenticate(
+
+                        clientAddress,
+
+                        new StaffLoginRequest(
+                                STAFF_EMAIL,
+                                provisioning.temporaryPassword()
+                        )
+                )
+        );
+
+
+        assertEquals(
+                "STAFF_LOGIN_RATE_LIMITED",
+                exception.getCode()
+        );
+
+        assertEquals(
+                AveraException.Kind.TOO_MANY_REQUESTS,
+                exception.getKind()
+        );
+
+
+        assertPendingActivation(
+                provisioning.account().identityId()
+        );
+    }
+
+
+
+}
+
+========================================
+FILE: C:\Users\Rajnikant Kumar\OneDrive\Documents\avera-backend\src\test\java\com\avera\auth\internal\jwt\JwtDecoderTest.java
+========================================
+
+package com.avera.auth.internal.jwt;
+
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm;
+import org.springframework.security.oauth2.jwt.*;
+
+import java.security.KeyPair;
+import java.security.interfaces.RSAPrivateKey;
+import java.security.interfaces.RSAPublicKey;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class JwtDecoderTest {
+
+    private static final Instant NOW =
+            Instant.parse("2027-01-01T10:00:00Z");
+
+    private static final UUID IDENTITY_ID =
+            UUID.randomUUID();
+
+    private static final String ISSUER =
+            "urn:avera:auth:test";
+
+    private static final String AUDIENCE =
+            "avera-api";
+
+    private static KeyPair keyPair;
+
+    private static JwtEncoder encoder;
+
+    private static JwtDecoder decoder;
+
+
+    @BeforeAll
+    static void initialize() {
+
+        JwtKeyConfig config = new JwtKeyConfig();
+
+        keyPair = config.jwtSigningKeyPair();
+
+        encoder = config.jwtEncoder(keyPair);
+
+
+        JwtProperties properties = new JwtProperties(
+                ISSUER,
+                AUDIENCE,
+                600
+        );
+
+
+        Clock clock = Clock.fixed(
+                NOW,
+                ZoneOffset.UTC
+        );
+
+
+        decoder = config.jwtDecoder(
+                keyPair,
+                properties,
+                clock
+        );
+    }
+
+
+    private JwtClaimsSet.Builder validClaims() {
+
+        return JwtClaimsSet.builder()
+
+                .issuer(ISSUER)
+
+                .subject(IDENTITY_ID.toString())
+
+                .audience(List.of(AUDIENCE))
+
+                .issuedAt(NOW)
+
+                .notBefore(NOW)
+
+                .expiresAt(NOW.plusSeconds(600))
+
+                .id(UUID.randomUUID().toString())
+
+                .claim(
+                        JwtClaimNames.IDENTITY_TYPE,
+                        "CUSTOMER"
+                )
+
+                .claim(
+                        JwtClaimNames.TOKEN_USE,
+                        "access"
+                );
+    }
+
+
+    private String sign(JwtClaimsSet claims) {
+
+        JwsHeader header = JwsHeader
+
+                .with(SignatureAlgorithm.RS256)
+
+                .type("JWT")
+
+                .build();
+
+
+        return encoder.encode(
+
+                JwtEncoderParameters.from(
+                        header,
+                        claims
+                )
+
+        ).getTokenValue();
+    }
+
+
+    private void assertRejected(String token) {
+
+        assertThrows(
+                JwtException.class,
+                () -> decoder.decode(token)
+        );
+    }
+
+
+    // 1-2. Accept valid customer and staff tokens.
+
+    @ParameterizedTest
+    @ValueSource(strings = {"CUSTOMER", "STAFF"})
+    void acceptsValidAccessTokens(String identityType) {
+
+        String token = sign(
+
+                validClaims()
+
+                        .claim(
+                                JwtClaimNames.IDENTITY_TYPE,
+                                identityType
+                        )
+
+                        .build()
+        );
+
+
+        Jwt decoded = decoder.decode(token);
+
+
+        assertEquals(
+                IDENTITY_ID.toString(),
+                decoded.getSubject()
+        );
+
+        assertEquals(
+                identityType,
+                decoded.getClaimAsString(
+                        JwtClaimNames.IDENTITY_TYPE
+                )
+        );
+
+        assertEquals(
+                NOW.plusSeconds(600),
+                decoded.getExpiresAt()
+        );
+    }
+
+
+    // 3-11. Reject missing mandatory claims.
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "iss",
+            "sub",
+            "aud",
+            "iat",
+            "nbf",
+            "exp",
+            "jti",
+            "identity_type",
+            "token_use"
+    })
+    void rejectsMissingMandatoryClaims(String claimName) {
+
+        String token = sign(
+
+                validClaims()
+
+                        .claims(claims ->
+                                claims.remove(claimName)
+                        )
+
+                        .build()
+        );
+
+        assertRejected(token);
+    }
+
+
+    // 12-16. Reject invalid claim values.
+
+    @ParameterizedTest
+    @CsvSource({
+            "iss, urn:avera:auth:dev",
+            "sub, invalid-identity",
+            "jti, invalid-token-id",
+            "identity_type, SUPER_ADMIN",
+            "token_use, refresh"
+    })
+    void rejectsInvalidClaimValues(
+            String claimName,
+            String value
+    ) {
+
+        String token = sign(
+
+                validClaims()
+
+                        .claim(claimName, value)
+
+                        .build()
+        );
+
+        assertRejected(token);
+    }
+
+
+    // 17. Reject incorrect audience.
+
+    @Test
+    void rejectsIncorrectAudience() {
+
+        String token = sign(
+
+                validClaims()
+
+                        .audience(List.of("another-api"))
+
+                        .build()
+        );
+
+        assertRejected(token);
+    }
+
+
+    // 18. Reject additional unintended audiences.
+
+    @Test
+    void rejectsMultipleAudiences() {
+
+        String token = sign(
+
+                validClaims()
+
+                        .audience(
+                                List.of(
+                                        AUDIENCE,
+                                        "another-api"
+                                )
+                        )
+
+                        .build()
+        );
+
+        assertRejected(token);
+    }
+
+
+    // 19. Reject expired token.
+
+    @Test
+    void rejectsExpiredToken() {
+
+        Instant issuedAt = NOW.minusSeconds(600);
+
+        String token = sign(
+
+                validClaims()
+
+                        .issuedAt(issuedAt)
+
+                        .notBefore(issuedAt)
+
+                        .expiresAt(NOW)
+
+                        .build()
+        );
+
+        assertRejected(token);
+    }
+
+
+    // 20. Reject token that cannot be used yet.
+
+    @Test
+    void rejectsFutureNotBeforeTime() {
+
+        String token = sign(
+
+                validClaims()
+
+                        .notBefore(NOW.plusSeconds(30))
+
+                        .build()
+        );
+
+        assertRejected(token);
+    }
+
+
+    // 21. Reject future issuance time.
+
+    @Test
+    void rejectsFutureIssuedAtTime() {
+
+        Instant future = NOW.plusSeconds(30);
+
+        String token = sign(
+
+                validClaims()
+
+                        .issuedAt(future)
+
+                        .notBefore(future)
+
+                        .expiresAt(future.plusSeconds(600))
+
+                        .build()
+        );
+
+        assertRejected(token);
+    }
+
+
+    // 22. Reject excessive token lifetime.
+
+    @Test
+    void rejectsExcessiveTokenLifetime() {
+
+        String token = sign(
+
+                validClaims()
+
+                        .expiresAt(NOW.plusSeconds(601))
+
+                        .build()
+        );
+
+        assertRejected(token);
+    }
+
+
+    // 23. Reject modified signature.
+
+    @Test
+    void rejectsTamperedSignature() {
+
+        String token = sign(
+                validClaims().build()
+        );
+
+        String[] parts = token.split("\\.");
+
+        char replacement =
+                parts[2].charAt(0) == 'A' ? 'B' : 'A';
+
+        String modifiedSignature =
+                replacement + parts[2].substring(1);
+
+        String tamperedToken =
+
+                parts[0] + "."
+
+                        + parts[1] + "."
+
+                        + modifiedSignature;
+
+
+        assertRejected(tamperedToken);
+    }
+
+
+    // 24. Reject token signed with another RSA key.
+
+    @Test
+    void rejectsTokenSignedByDifferentKey() {
+
+        JwtKeyConfig config = new JwtKeyConfig();
+
+        KeyPair anotherKeyPair =
+                config.jwtSigningKeyPair();
+
+        JwtEncoder anotherEncoder =
+                config.jwtEncoder(anotherKeyPair);
+
+
+        JwsHeader header = JwsHeader
+
+                .with(SignatureAlgorithm.RS256)
+
+                .type("JWT")
+
+                .build();
+
+
+        String token = anotherEncoder.encode(
+
+                JwtEncoderParameters.from(
+                        header,
+                        validClaims().build()
+                )
+
+        ).getTokenValue();
+
+
+        assertRejected(token);
+    }
+
+
+    // 25. Reject another signing algorithm.
+
+    @Test
+    void rejectsUnsupportedSigningAlgorithm() {
+
+        JwtEncoder alternativeEncoder =
+                NimbusJwtEncoder.withKeyPair(
+
+                                (RSAPublicKey) keyPair.getPublic(),
+
+                                (RSAPrivateKey) keyPair.getPrivate()
+                        )
+
+                        .algorithm(SignatureAlgorithm.RS512)
+
+                        .build();
+
+
+        JwsHeader header = JwsHeader
+
+                .with(SignatureAlgorithm.RS512)
+
+                .type("JWT")
+
+                .build();
+
+
+        String token = alternativeEncoder.encode(
+
+                JwtEncoderParameters.from(
+                        header,
+                        validClaims().build()
+                )
+
+        ).getTokenValue();
+
+
+        assertRejected(token);
+    }
+
+
+    // 26. Reject malformed JWT.
+
+    @Test
+    void rejectsMalformedToken() {
+
+        assertRejected("invalid.jwt.token");
+    }
+
+
+    // 27. Reject JWT without required header type.
+
+    @Test
+    void rejectsMissingTokenHeaderType() {
+
+        JwsHeader header = JwsHeader
+
+                .with(SignatureAlgorithm.RS256)
+
+                .build();
+
+
+        String token = encoder.encode(
+
+                JwtEncoderParameters.from(
+                        header,
+                        validClaims().build()
+                )
+
+        ).getTokenValue();
+
+
+        assertRejected(token);
+    }
+}
+
+========================================
+FILE: C:\Users\Rajnikant Kumar\OneDrive\Documents\avera-backend\src\test\java\com\avera\auth\internal\service\StaffAuthenticationServiceTest.java
+========================================
+
+package com.avera.auth.internal.service;
+
+import com.avera.auth.api.IdentityStatus;
+import com.avera.auth.api.IdentityType;
+
+import com.avera.auth.internal.dto.StaffAuthenticationResult;
+import com.avera.auth.internal.dto.StaffAuthenticationStatus;
+import com.avera.auth.internal.dto.StaffLoginRequest;
+
+import com.avera.auth.internal.entity.AuthIdentity;
+import com.avera.auth.internal.entity.PasswordCredential;
+
+import com.avera.auth.internal.password.StaffPasswordService;
+import com.avera.auth.internal.password.TemporaryPasswordGenerator;
+
+import com.avera.auth.internal.repository.AuthIdentityRepository;
+import com.avera.auth.internal.repository.PasswordCredentialRepository;
+
+import com.avera.auth.internal.validation.MobileNumberNormalizer;
+import com.avera.auth.internal.validation.StaffEmailNormalizer;
+
+import com.avera.common.api.AveraException;
+
+import com.avera.auth.internal.ratelimit.StaffLoginRateLimiter;
+
+import java.net.InetAddress;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.Optional;
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+class StaffAuthenticationServiceTest {
+
+    private static final String EMAIL =
+            "manager@example.test";
+
+    private static final String MOBILE =
+            "+12025550190";
+
+    private static final String PASSWORD =
+            "River@82";
+
+    private static final String STORED_HASH =
+            "TEST_STORED_HASH";
+
+    private static final String DUMMY_HASH =
+            "TEST_DUMMY_HASH";
+
+    private static final Instant NOW =
+            Instant.parse("2026-12-31T10:00:00Z");
+
+
+    private AuthIdentityRepository identityRepository;
+
+    private PasswordCredentialRepository credentialRepository;
+
+    private StaffPasswordService passwordService;
+
+    private StaffAuthenticationService authenticationService;
+
+    private UUID identityId;
+
+    private static final InetAddress CLIENT_ADDRESS =
+            InetAddress.getLoopbackAddress();
+
+    private StaffLoginRateLimiter rateLimiter;
+
+
+
+    @BeforeEach
+    void setUp() {
+
+        rateLimiter = mock(StaffLoginRateLimiter.class);
+
+        identityId = UUID.randomUUID();
+
+        identityRepository =
+                mock(AuthIdentityRepository.class);
+
+        credentialRepository =
+                mock(PasswordCredentialRepository.class);
+
+        passwordService =
+                mock(StaffPasswordService.class);
+
+
+        TemporaryPasswordGenerator generator =
+                mock(TemporaryPasswordGenerator.class);
+
+
+        when(generator.generate())
+                .thenReturn("DummyTestPass82");
+
+
+        when(passwordService.encodeNewPassword(
+                "DummyTestPass82"
+        )).thenReturn(DUMMY_HASH);
+
+
+        authenticationService =
+                new StaffAuthenticationService(
+
+                        identityRepository,
+
+                        credentialRepository,
+
+                        passwordService,
+
+                        new MobileNumberNormalizer(),
+
+                        new StaffEmailNormalizer(),
+
+                        generator,
+
+                        rateLimiter,
+
+                        Clock.fixed(
+                                NOW,
+                                ZoneOffset.UTC
+                        )
+                );
+    }
+
+
+    @Test
+    void authenticatesActiveStaffUsingEmail() {
+
+        givenStaff(
+                IdentityStatus.ACTIVE,
+                false
+        );
+
+        StaffAuthenticationResult result =
+                authenticationService.authenticate(CLIENT_ADDRESS,
+
+                        new StaffLoginRequest(
+                                EMAIL,
+                                PASSWORD
+                        )
+                );
+
+
+        assertEquals(
+                identityId,
+                result.identityId()
+        );
+
+        assertEquals(
+
+                StaffAuthenticationStatus.PASSWORD_VERIFIED,
+
+                result.status()
+        );
+
+        assertFalse(
+                result.requiresPasswordChange()
+        );
+
+        assertEquals(
+                NOW,
+                result.authenticatedAt()
+        );
+    }
+
+
+    @Test
+    void authenticatesUsingNormalizedEmail() {
+
+        givenStaff(
+                IdentityStatus.ACTIVE,
+                false
+        );
+
+        StaffAuthenticationResult result =
+                authenticationService.authenticate(CLIENT_ADDRESS,
+
+                        new StaffLoginRequest(
+
+                                " Manager@Example.TEST ",
+
+                                PASSWORD
+                        )
+                );
+
+
+        assertEquals(
+                identityId,
+                result.identityId()
+        );
+
+
+        verify(identityRepository)
+                .findByIdentityTypeAndEmail(
+
+                        IdentityType.STAFF,
+
+                        EMAIL
+                );
+    }
+
+
+    @Test
+    void authenticatesUsingNormalizedMobile() {
+
+        givenStaff(
+                IdentityStatus.ACTIVE,
+                false
+        );
+
+        StaffAuthenticationResult result =
+                authenticationService.authenticate(CLIENT_ADDRESS,
+
+                        new StaffLoginRequest(
+
+                                "+1 202-555-0190",
+
+                                PASSWORD
+                        )
+                );
+
+
+        assertEquals(
+                identityId,
+                result.identityId()
+        );
+
+
+        verify(identityRepository)
+                .findByIdentityTypeAndMobileNumber(
+
+                        IdentityType.STAFF,
+
+                        MOBILE
+                );
+    }
+
+
+    @Test
+    void requiresPasswordChangeForNewStaff() {
+
+        givenStaff(
+                IdentityStatus.PENDING_ACTIVATION,
+                true
+        );
+
+        StaffAuthenticationResult result =
+                authenticationService.authenticate(CLIENT_ADDRESS,
+
+                        new StaffLoginRequest(
+                                EMAIL,
+                                PASSWORD
+                        )
+                );
+
+
+        assertEquals(
+
+                StaffAuthenticationStatus
+                        .PASSWORD_CHANGE_REQUIRED,
+
+                result.status()
+        );
+
+        assertTrue(
+                result.requiresPasswordChange()
+        );
+    }
+
+
+    @Test
+    void requiresPasswordChangeAfterPasswordReset() {
+
+        givenStaff(
+                IdentityStatus.ACTIVE,
+                true
+        );
+
+        StaffAuthenticationResult result =
+                authenticationService.authenticate(CLIENT_ADDRESS,
+
+                        new StaffLoginRequest(
+                                EMAIL,
+                                PASSWORD
+                        )
+                );
+
+
+        assertTrue(
+                result.requiresPasswordChange()
+        );
+    }
+
+
+    @Test
+    void rejectsIncorrectPassword() {
+
+        givenStaff(
+                IdentityStatus.ACTIVE,
+                false
+        );
+
+        when(passwordService.matches(
+
+                "WrongPass82",
+
+                STORED_HASH
+
+        )).thenReturn(false);
+
+
+        assertInvalidCredentials(
+
+                new StaffLoginRequest(
+
+                        EMAIL,
+
+                        "WrongPass82"
+                )
+        );
+    }
+
+
+    @Test
+    void rejectsDisabledStaffEvenWithCorrectPassword() {
+
+        givenStaff(
+                IdentityStatus.DISABLED,
+                false
+        );
+
+
+        assertInvalidCredentials(
+
+                new StaffLoginRequest(
+                        EMAIL,
+                        PASSWORD
+                )
+        );
+
+
+        verify(passwordService).matches(
+
+                PASSWORD,
+
+                STORED_HASH
+        );
+    }
+
+
+    @Test
+    void rejectsPendingStaffWithoutPasswordChangeFlag() {
+
+        givenStaff(
+                IdentityStatus.PENDING_ACTIVATION,
+                false
+        );
+
+
+        assertInvalidCredentials(
+
+                new StaffLoginRequest(
+                        EMAIL,
+                        PASSWORD
+                )
+        );
+    }
+
+
+    @Test
+    void rejectsUnknownAccountUsingDummyVerification() {
+
+        when(identityRepository
+                .findByIdentityTypeAndEmail(
+
+                        IdentityType.STAFF,
+
+                        EMAIL
+
+                )).thenReturn(Optional.empty());
+
+
+        assertInvalidCredentials(
+
+                new StaffLoginRequest(
+                        EMAIL,
+                        PASSWORD
+                )
+        );
+
+
+        verify(passwordService).matches(
+
+                PASSWORD,
+
+                DUMMY_HASH
+        );
+
+
+        verifyNoInteractions(credentialRepository);
+    }
+
+
+    @Test
+    void rejectsMissingPasswordCredentials() {
+
+        givenStaff(
+                IdentityStatus.ACTIVE,
+                false
+        );
+
+
+        when(credentialRepository.findById(identityId))
+                .thenReturn(Optional.empty());
+
+
+        assertInvalidCredentials(
+
+                new StaffLoginRequest(
+                        EMAIL,
+                        PASSWORD
+                )
+        );
+
+
+        verify(passwordService).matches(
+
+                PASSWORD,
+
+                DUMMY_HASH
+        );
+    }
+
+
+    @Test
+    void rejectsInvalidLoginIdentifier() {
+
+        assertInvalidCredentials(
+
+                new StaffLoginRequest(
+
+                        "invalid-identifier",
+
+                        PASSWORD
+                )
+        );
+
+
+        verify(passwordService).matches(
+
+                PASSWORD,
+
+                DUMMY_HASH
+        );
+
+
+        verifyNoInteractions(identityRepository);
+
+        verifyNoInteractions(credentialRepository);
+    }
+
+
+    @Test
+    void rejectsMissingLoginRequest() {
+
+        assertInvalidCredentials(null);
+
+        verifyNoInteractions(identityRepository);
+
+        verifyNoInteractions(credentialRepository);
+    }
+
+
+    @Test
+    void rejectsInvalidStoredPasswordEncoding() {
+
+        givenStaff(
+                IdentityStatus.ACTIVE,
+                false
+        );
+
+
+        when(passwordService.matches(
+
+                PASSWORD,
+
+                STORED_HASH
+
+        )).thenThrow(
+
+                new IllegalArgumentException(
+                        "Unsupported password encoding"
+                )
+        );
+
+
+        assertInvalidCredentials(
+
+                new StaffLoginRequest(
+                        EMAIL,
+                        PASSWORD
+                )
+        );
+
+
+        verify(passwordService).matches(
+
+                PASSWORD,
+
+                DUMMY_HASH
+        );
+    }
+
+
+    @Test
+    void rejectsMissingSubmittedPassword() {
+
+        givenStaff(
+                IdentityStatus.ACTIVE,
+                false
+        );
+
+        when(passwordService.matches(
+                null,
+                STORED_HASH
+        )).thenReturn(false);
+
+
+        assertInvalidCredentials(
+
+                new StaffLoginRequest(
+                        EMAIL,
+                        null
+                )
+        );
+    }
+
+
+    // -------------------------------------------------
+    // Test helpers
+    // -------------------------------------------------
+
+    private void givenStaff(
+
+            IdentityStatus status,
+
+            boolean mustChangePassword
+    ) {
+
+        AuthIdentity identity =
+                mock(AuthIdentity.class);
+
+        PasswordCredential credential =
+                mock(PasswordCredential.class);
+
+
+        when(identity.getId())
+                .thenReturn(identityId);
+
+        when(identity.isStaff())
+                .thenReturn(true);
+
+        when(identity.getStatus())
+                .thenReturn(status);
+
+
+        when(credential.getPasswordHash())
+                .thenReturn(STORED_HASH);
+
+        when(credential.isMustChangePassword())
+                .thenReturn(mustChangePassword);
+
+
+        when(identityRepository
+                .findByIdentityTypeAndEmail(
+
+                        IdentityType.STAFF,
+
+                        EMAIL
+
+                )).thenReturn(
+                Optional.of(identity)
+        );
+
+
+        when(identityRepository
+                .findByIdentityTypeAndMobileNumber(
+
+                        IdentityType.STAFF,
+
+                        MOBILE
+
+                )).thenReturn(
+                Optional.of(identity)
+        );
+
+
+        when(credentialRepository.findById(identityId))
+                .thenReturn(Optional.of(credential));
+
+
+        when(passwordService.matches(
+
+                PASSWORD,
+
+                STORED_HASH
+
+        )).thenReturn(true);
+    }
+
+
+    @Test
+    void rejectsLoginWhenIpRateLimitExceeded() {
+
+        doThrow(
+
+                new AveraException(
+                        AveraException.Kind.TOO_MANY_REQUESTS,
+                        "STAFF_LOGIN_RATE_LIMITED",
+                        "Too many authentication attempts."
+                )
+
+        ).when(rateLimiter).checkIp(CLIENT_ADDRESS);
+
+
+        AveraException exception = assertThrows(
+
+                AveraException.class,
+
+                () -> authenticationService.authenticate(
+
+                        CLIENT_ADDRESS,
+
+                        new StaffLoginRequest(
+                                EMAIL,
+                                PASSWORD
+                        )
+                )
+        );
+
+
+        assertEquals(
+                "STAFF_LOGIN_RATE_LIMITED",
+                exception.getCode()
+        );
+
+        verifyNoInteractions(identityRepository);
+
+        verifyNoInteractions(credentialRepository);
+    }
+
+    @Test
+    void rejectsLoginWhenAccountRateLimitExceeded() {
+
+        givenStaff(
+                IdentityStatus.ACTIVE,
+                false
+        );
+
+
+        doThrow(
+
+                new AveraException(
+                        AveraException.Kind.TOO_MANY_REQUESTS,
+                        "STAFF_LOGIN_RATE_LIMITED",
+                        "Too many authentication attempts."
+                )
+
+        ).when(rateLimiter).checkAccount(
+                identityId,
+                EMAIL
+        );
+
+
+        AveraException exception = assertThrows(
+
+                AveraException.class,
+
+                () -> authenticationService.authenticate(
+
+                        CLIENT_ADDRESS,
+
+                        new StaffLoginRequest(
+                                EMAIL,
+                                PASSWORD
+                        )
+                )
+        );
+
+
+        assertEquals(
+                "STAFF_LOGIN_RATE_LIMITED",
+                exception.getCode()
+        );
+
+        verifyNoInteractions(credentialRepository);
+
+        verify(passwordService, never())
+                .matches(any(), anyString());
+    }
+
+    private void assertInvalidCredentials(
+            StaffLoginRequest request
+    ) {
+
+        AveraException exception = assertThrows(
+                AveraException.class,
+                () -> authenticationService.authenticate(CLIENT_ADDRESS,request)
+        );
+
+        assertEquals(
+                "INVALID_CREDENTIALS",
+                exception.getCode()
+        );
+
+        assertEquals(
+                AveraException.Kind.UNAUTHORIZED,
+                exception.getKind()
+        );
+    }
+}

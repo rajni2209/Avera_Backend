@@ -57,8 +57,15 @@ public final class JwtAccessTokenValidator
 
         // 4. Validate identity ID and token ID.
 
+        // 4. Validate identity ID, token ID and session ID.
+
+        Object sessionId = jwt.getClaims()
+                .get(JwtClaimNames.SESSION_ID);
+
         if (!isValidUuid(jwt.getSubject())
-                || !isValidUuid(jwt.getId())) {
+                || !isValidUuid(jwt.getId())
+                || !(sessionId instanceof String sessionIdValue)
+                || !isValidUuid(sessionIdValue)) {
 
             return invalid();
         }
